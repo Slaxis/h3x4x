@@ -24,6 +24,15 @@ class_name HexMapGen
 # Default starting orientation for rectangular maps.
 const ORIENTATION_DEFAULT: int = HexLayout.FLAT_TOP
 
+# Elevation smoothing — N relaxation passes after the raw altitude
+# pass. Each tile keeps OWN_W of its altitude and pulls NB_W from the
+# mean of its 6 neighbours. Effect: pixel-noise softens into graded
+# slopes, sharp pinnacles round off, but continent silhouettes survive
+# (the underlying bump is large relative to the noise being smoothed).
+const SMOOTH_PASSES: int = 2
+const SMOOTH_OWN_W: float = 0.60
+const SMOOTH_NB_W: float = 0.40
+
 # Builds a rectangular set of axial hex coordinates. Default is the
 # flat-top "odd-q" offset layout; pass `HexLayout.POINTY_TOP` for the
 # pointy-top "odd-r" layout.
@@ -59,7 +68,8 @@ static func generate(
 	temperature_bias: int = 1,
 	hemisphere: int = 2,
 	orientation: int = ORIENTATION_DEFAULT,
-	min_island: int = 3
+	min_island: int = 3,
+	map_gen: MapGen = null
 ) -> HexMap:
 	var hexmap := HexMap.new()
 	hexmap.width = maxi(width, 1)
@@ -88,8 +98,14 @@ static func generate(
 	const LAND_RATIOS: Array = [0.35, 0.50, 0.70]
 	var land_ratio: float = float(LAND_RATIOS[t])
 
-	# Global temperature baseline.
-	const TEMP_BASES: Array = [40.0, 55.0, 70.0]
+	# Global temperature baseline per laser COR. Aligned with the
+	# LASER panel display (IR=320K hot, VIS=285K temperate, UV=240K
+	# ice). Calibrated so the Trópico equator (TEMP_BASES[cor] +
+	# EQUATOR_OFFSET) lands at the user-anchored physical targets:
+	#   IR  → equator avg ≈ 60°C (planet bakes)
+	#   VIS → equator avg ≈ 40°C (temperate)
+	#   UV  → equator avg ≈ 20°C (ionised atmosphere, dry magic)
+	const TEMP_BASES: Array = [55.0, 35.0, 15.0]
 	var temp_base: float = float(TEMP_BASES[t])
 
 	# Humidity bias: hot laser ⇒ +rain everywhere; cold laser ⇒ drier.
@@ -106,6 +122,29 @@ static func generate(
 
 	var n_continents: int = rng.randi_range(range_i.x, range_i.y)
 	var continents: Array[Dictionary] = ContinentLayout.place(shape, n_continents, rng, rect)
+	var min_island_used: int = min_island
+
+	# AoE-side override — if a MapGen is provided, replace the random
+	# ellipse placement with the archetypal silhouette it dictates,
+	# and clamp the noise / island-floor / land-ratio to the shape's
+	# preferences.
+	if map_gen != null:
+		var plan: Dictionary = map_gen.plan(map_seed, intensity, rect)
+		if plan.has("ellipses"):
+			# The plan's ellipses come back as a generic Array; rebuild
+			# the typed array so the rest of the pipeline keeps its
+			# Array[Dictionary] guarantee.
+			var planned: Array[Dictionary] = []
+			for e: Variant in (plan["ellipses"] as Array):
+				if e is Dictionary:
+					planned.append(e as Dictionary)
+			continents = planned
+		if plan.has("noise_amp"):
+			noise_amp = float(plan["noise_amp"])
+		if plan.has("min_island"):
+			min_island_used = int(plan["min_island"])
+		if plan.has("land_ratio"):
+			land_ratio = float(plan["land_ratio"])
 
 	# Peak altitude per focus (jittered so multi-focus continents have
 	# slightly uneven twin peaks).
@@ -159,6 +198,23 @@ static func generate(
 
 		altitudes[coord] = clampf(a_cont + a_noise + a_base, 0.0, 2.0)
 
+	# Relaxation smoothing — softens the noise into graded slopes
+	# *before* sea level is picked, so the land ratio still respects
+	# `land_ratio` exactly via the percentile cut below.
+	for _pass: int in SMOOTH_PASSES:
+		var smoothed: Dictionary = {}
+		for coord: Vector2i in hexmap.coords:
+			var nb_sum: float = 0.0
+			var nb_count: int = 0
+			for nb: Vector2i in Hex.neighbors(coord):
+				if altitudes.has(nb):
+					nb_sum += float(altitudes[nb])
+					nb_count += 1
+			var own: float = float(altitudes[coord])
+			var nb_avg: float = own if nb_count == 0 else nb_sum / float(nb_count)
+			smoothed[coord] = SMOOTH_OWN_W * own + SMOOTH_NB_W * nb_avg
+		altitudes = smoothed
+
 	# Sea level by percentile: pick the threshold so `land_ratio` of
 	# hexes sit at or above it.
 	var sea_level: float = _percentile(altitudes.values(), 1.0 - land_ratio)
@@ -178,16 +234,31 @@ static func generate(
 			row_f = float(coord.y) + float(coord.x >> 1)
 		var ny: float = clampf(row_f / height_f, 0.0, 1.0)   # 0 at top, 1 at bottom
 
+		# Latitude is anchored on TWO global poles: the EQUATOR is the
+		# hottest point on the planet (+EQUATOR_OFFSET) and the POLAR
+		# caps are the coldest (POLAR_OFFSET). Each hemisphere choice
+		# is a different *view* of the same planet:
+		#   Norte   — pole at top (ny=0), equator at bottom (ny=1)
+		#   Trópico — equator at centre (ny=0.5); edges sit at the
+		#             tropic→temperate transition, NOT at the poles,
+		#             so they land at the baseline (0 offset) rather
+		#             than freezing
+		#   Sul     — equator at top (ny=0), pole at bottom (ny=1)
+		# With this anchoring "south of Norte" overlaps "north of
+		# Trópico" overlaps "north of Sul" at the equator — the
+		# hemispheres are slices that share the equator.
+		const EQUATOR_OFFSET: float = 5.0
+		const POLAR_OFFSET:   float = -20.0
 		var lat_temp: float = 0.0
 		match h_idx:
-			0:                                          # Norte: top cold, bottom hot
-				lat_temp = -20.0 + 40.0 * ny
-			1:                                          # Trópico: middle hot, edges cold
-				lat_temp = 20.0 - 40.0 * absf(ny - 0.5) * 2.0
-			_:                                          # Sul: top hot, bottom cold
-				lat_temp = 20.0 - 40.0 * ny
+			0:                                          # Norte
+				lat_temp = lerpf(POLAR_OFFSET, EQUATOR_OFFSET, ny)
+			1:                                          # Trópico
+				lat_temp = lerpf(EQUATOR_OFFSET, 0.0, absf(ny - 0.5) * 2.0)
+			_:                                          # Sul
+				lat_temp = lerpf(EQUATOR_OFFSET, POLAR_OFFSET, ny)
 
-		var alt_cooling: float = -30.0 * elev
+		var alt_cooling: float = -20.0 * elev
 		var temp: float = clampf(temp_base + lat_temp + alt_cooling, 0.0, 100.0)
 
 		hexmap.elevation[coord] = elev
@@ -197,7 +268,7 @@ static func generate(
 		hexmap.island_of[coord] = -1
 
 	hexmap.sea_level = sea_level
-	_detect_islands(hexmap, min_island)
+	_detect_islands(hexmap, min_island_used)
 	Hydrology.compute(hexmap)
 	return hexmap
 
