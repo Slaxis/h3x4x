@@ -25,8 +25,10 @@ static func from_cube(c: Vector3i) -> Vector2i:
 # --- Distance ---
 
 static func distance(a: Vector2i, b: Vector2i) -> int:
+	# Cube-distance sum is always even (cube invariant), so the shift is
+	# exact — and `>> 1` signals integer-by-design (avoids the warning).
 	var d: Vector2i = a - b
-	return (absi(d.x) + absi(d.y) + absi(d.x + d.y)) / 2
+	return (absi(d.x) + absi(d.y) + absi(d.x + d.y)) >> 1
 
 # --- Neighbours ---
 
