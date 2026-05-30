@@ -42,6 +42,7 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 		var best: Vector2i = coord
 		var best_e: float = here_e
 		var any_neighbor: bool = false
+		var any_equal_neighbor: bool = false
 		for nb: Vector2i in Hex.neighbors(coord):
 			if not in_map.has(nb):
 				continue
@@ -50,11 +51,19 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 			if nb_e < best_e:
 				best_e = nb_e
 				best = nb
+			elif nb_e == here_e:
+				any_equal_neighbor = true
 		if best == coord:
-			# No lower neighbor. If the hex sits on the map edge with
-			# off-map neighbors, treat it as discharging off-map. Else
-			# it's a closed-basin sink → lake.
-			if any_neighbor:
+			# No strictly lower neighbor. A *true* closed-basin sink
+			# has every neighbour strictly higher — that's a lake.
+			# A plateau (some neighbours at the same elevation) just
+			# has no flow direction, but isn't a depression: the
+			# elevation smoothing step flattens many peaks into
+			# plateaus and we DO NOT want those marked as lakes
+			# (the cap-overlay would render shallow water sitting
+			# on top of a rock mountain). Edge-of-map hexes with no
+			# in-map neighbours discharge off-map — still not a lake.
+			if any_neighbor and not any_equal_neighbor:
 				hexmap.lakes[coord] = true
 			# No flow_to entry — accumulation terminates here.
 		else:
@@ -96,6 +105,53 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 			accumulate[dest] = float(accumulate.get(dest, 0.0)) + carried
 		# If dest is water (river mouth), the carry is "released" — no
 		# further accumulation needed beyond this segment.
+
+	# Channel-attraction refinement. The plain "pick the lowest
+	# neighbour" rule produces parallel rivers on uniform slopes:
+	# every cell in a row picks the same downhill direction and
+	# never merges with its neighbour. After the first accumulation
+	# pass we know roughly where the real channels are, so re-pick
+	# `flow_to` with a bias toward neighbours that already carry
+	# significant flow — water "joins the river" instead of cutting
+	# a parallel one. One pass is enough to collapse most parallel
+	# artefacts in practice; raise `accumulation_bias` if the
+	# channels should funnel harder.
+	var accumulation_bias: float = 0.015
+	var refined_flow: Dictionary = {}
+	for coord: Vector2i in land_hexes:
+		var here_e2: float = float(hexmap.elevation.get(coord, 0.0))
+		var best_score: float = -INF
+		var best2: Vector2i = coord
+		for nb2: Vector2i in Hex.neighbors(coord):
+			if not in_map.has(nb2):
+				continue
+			var nb_e2: float = float(hexmap.elevation.get(nb2, 0.0))
+			if nb_e2 >= here_e2:
+				continue
+			var drop: float = here_e2 - nb_e2
+			var nb_acc: float = float(accumulate.get(nb2, 0.0))
+			var score: float = drop + accumulation_bias * nb_acc
+			if score > best_score:
+				best_score = score
+				best2 = nb2
+		if best2 != coord:
+			refined_flow[coord] = best2
+	flow_to = refined_flow
+
+	# Re-accumulate with the refined flow. Same rule — rainfall +
+	# upstream, walked altitude-descending so each hex's contribution
+	# has reached its destination by the time we visit the latter.
+	accumulate.clear()
+	for coord: Vector2i in land_hexes:
+		var hum2: float = float(hexmap.humidity.get(coord, 50.0))
+		accumulate[coord] = 0.5 + hum2 / 100.0
+	for coord: Vector2i in land_hexes:
+		if not flow_to.has(coord):
+			continue
+		var dest2: Vector2i = flow_to[coord]
+		var carried2: float = float(accumulate[coord])
+		if hexmap.land.get(dest2, false):
+			accumulate[dest2] = float(accumulate.get(dest2, 0.0)) + carried2
 
 	# Emit river edges.
 	for coord: Vector2i in land_hexes:
