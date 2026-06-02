@@ -22,15 +22,63 @@ var islands: Array = []           # Array of Array[Vector2i] — one per landmas
 
 # Phase α schema — the natural archipelago. Each surface tile carries
 # a terrain (material) and a topography (cap shape). Phase β features
-# (forest, ruin, scrap_pile, etc.) and z-levels (column stacking,
-# caves) layer on top in later iterations.
-var terrain: Dictionary = {}      # Vector2i -> String (terrain id)
-var topography: Dictionary = {}   # Vector2i -> String (topography id)
+# (ruin, scrap_pile, etc.) layer on top in later iterations.
+var terrain: Dictionary = {}      # Vector2i -> String (terrain id at z=0)
+var topography: Dictionary = {}   # Vector2i -> String (topography id at z=0)
+
+# Vegetation overlay — Colonization-style tier assigned per coord by
+# the module worldgen (`_paint_vegetation`). Values are "low", "high",
+# or "gigantic". Only overlay-eligible flats (tundra/plains/grassland/
+# savannah/scrubland/swamp) ever carry "high" or "gigantic"; everything
+# else is "low" (or absent — readers should default to "low"). The
+# resolved biome name (e.g. "Mata Atlântica" for grassland+high) is
+# looked up via the VegetationDef catalogue, not stored here.
+var vegetation: Dictionary = {}   # Vector2i -> String (tier)
+
+# Phase α.2 schema — sparse z-level overrides for everything that
+# isn't the default surface (z=0) + bedrock below + air above. Layout
+# is a column dict: `column[coord]` is a `Dictionary[int z, Hexel]`
+# where Hexel is `{ "terrain": id, "topography": id }`. "Hexel" =
+# hexagonal volume cell — the hex-grid analogue of the Minecraft
+# voxel, fitting our prism geometry. Only stored when the hexel
+# differs from the implicit default for its z (rock below, air
+# above). z=0 is *also* mirrored here when explicitly written by
+# worldgen, but readers should fall back to `terrain` / `topography`
+# for z=0 to keep the surface API cheap.
+#
+# Conventions for non-surface levels:
+#   z = +3  sky level — pure air above every peak, the realm of
+#           flying creatures and aerial bases
+#   z = +2  apex of tall peaks (the highest a mountain can rise)
+#   z = +1  short peak apex / tall peak body
+#   z =  0  surface (mirrored in `terrain` / `topography`)
+#   z = -1  shallow mines / cave systems under continents
+#   z = -2  deep ocean bases / mid-crust
+#   z = -3  abyssal trench — lightless high-pressure floor of the
+#           deepest ocean, the spawning ground of trench monsters
+var column: Dictionary = {}       # Vector2i -> Dictionary[int z, Voxel]
+
+const Z_MIN: int =  -3
+const Z_MAX: int =  +3
 
 # Hydrology — populated by Hydrology.compute().
 var rivers: Array = []            # Array of { from: Vector2i, to: Vector2i, kind: int }
 var lakes: Dictionary = {}        # Vector2i -> bool (closed-basin sinks)
 var peaks: Array[Vector2i] = []   # local altitude maxima on land
+# Cells along a river whose source is a `lava` hex — populated by
+# the module worldgen *after* hydrology. RiverLayers reads this so
+# a volcanic spring keeps flowing as lava all the way downstream
+# (until the chain dies in the sea or a lake), instead of switching
+# back to water the moment the river leaves the lava cell itself.
+var lava_river_cells: Dictionary = {}
+
+# Volcano cores placed by the module worldgen as a *feature pass*
+# (analogous to how `ContinentLayout` places island ellipses). Each
+# entry is a peak hex whose surface gets a lava crater, whose apex
+# voxel is lava, and whose downstream rivers flow as lava through
+# `lava_river_cells`. Stored as a set so paint passes can override
+# in O(1).
+var volcanoes: Dictionary = {}
 
 # Sea level used to produce the land/water split — handy for downstream
 # colouring or debug.
@@ -41,6 +89,171 @@ func island_count() -> int:
 
 func is_land(coord: Vector2i) -> bool:
 	return land.get(coord, false)
+
+# Vegetation tier at `coord`, defaulting to "low" when absent.
+# Callers reach the resolved biome name (e.g. "Mata Atlântica" for
+# grassland+high) by combining `terrain[coord]` + `vegetation_at(coord)`
+# through a VegetationDef lookup.
+func vegetation_at(coord: Vector2i) -> String:
+	return String(vegetation.get(coord, "low"))
+
+# --- z-level access ---------------------------------------------------------
+
+# Returns the terrain id at `(coord, z)` or "" if the voxel is
+# absent (air above / unrendered below). z=0 always reads from the
+# fast surface dict; non-zero z reads the sparse column override.
+func terrain_at(coord: Vector2i, z: int = 0) -> String:
+	if z == 0:
+		return String(terrain.get(coord, ""))
+	if not column.has(coord):
+		return ""
+	var col: Dictionary = column[coord]
+	if not col.has(z):
+		return ""
+	return String((col[z] as Dictionary).get("terrain", ""))
+
+# Returns the topography id at `(coord, z)` or "" when absent.
+func topography_at(coord: Vector2i, z: int = 0) -> String:
+	if z == 0:
+		return String(topography.get(coord, ""))
+	if not column.has(coord):
+		return ""
+	var col: Dictionary = column[coord]
+	if not col.has(z):
+		return ""
+	return String((col[z] as Dictionary).get("topography", ""))
+
+# Writes a hexel into the sparse column overlay. Out-of-range
+# z-levels (outside `[Z_MIN, Z_MAX]`) are silently dropped — the
+# player has no way to navigate to them, so writing there would
+# orphan content that never renders.
+func set_hexel(coord: Vector2i, z: int, hexel_terrain: String, hexel_topography: String = "flat") -> void:
+	if z < Z_MIN or z > Z_MAX:
+		return
+	if not column.has(coord):
+		column[coord] = {}
+	(column[coord] as Dictionary)[z] = {
+		"terrain":    hexel_terrain,
+		"topography": hexel_topography,
+	}
+
+# Resolves the *visible* terrain at `(coord, z)`. Reads the column
+# override first, then falls back to natural defaults so the player
+# always sees *something* underground / underwater instead of empty
+# space:
+#   • z = 0           — the surface dict (the natural archipelago).
+#   • z < 0, land     — solid rock (the continental crust).
+#   • z < 0, water    — the same water terrain (we're still inside
+#                       the ocean column above the seabed).
+#   • z > 0           — empty (air; the column rises above the
+#                       surface only where an override explicitly
+#                       places a voxel — peaks, sky platforms).
+func effective_terrain(coord: Vector2i, z: int) -> String:
+	if column.has(coord):
+		var col: Dictionary = column[coord]
+		if col.has(z):
+			return String((col[z] as Dictionary).get("terrain", ""))
+	if z == 0:
+		return String(terrain.get(coord, ""))
+	if z < 0:
+		if land.get(coord, false):
+			# One-layer subsurface substrate: at z=-1 some surface
+			# materials extend a tier down (sand dunes carry sand,
+			# wetlands sit on mud, volcanos hold a magma chamber).
+			# Everything else, and everything at z=-2 or deeper,
+			# is bedrock.
+			if z == -1:
+				var surf_land: String = String(terrain.get(coord, ""))
+				if _SUBSURFACE_SUBSTRATE.has(surf_land):
+					return String(_SUBSURFACE_SUBSTRATE[surf_land])
+			return "rock"
+		var surf: String = String(terrain.get(coord, ""))
+		if surf == "":
+			return ""
+		# Water depth model — each surface kind sits over a column of
+		# water some `depth` z-levels thick. Below that thickness the
+		# floor (sand) appears, and below the floor it's bedrock.
+		# `lava` is treated as an essentially-bottomless volcanic
+		# pipe (never reaches the floor in our [-2, +2] range).
+		var depth: int = int(_WATER_DEPTH.get(surf, 1))
+		if -z < depth:
+			return surf            # still inside the water column
+		if -z == depth:
+			return String(_WATER_FLOOR_BY_SURFACE.get(surf, _WATER_FLOOR_DEFAULT))
+		return "rock"              # below the seabed — bedrock
+	# z > 0 — empty cells above the surface are "solid_air", a
+	# translucent atmospheric veil. Stacking levels of solid_air
+	# creates the multi-layer fog effect when the camera is up
+	# above the surface.
+	return "solid_air"
+
+# How many z-levels deep each water surface extends before the
+# seabed appears. Picked so shallow_water bottoms out at z=-1 and
+# ocean at z=-2 inside our playable [-2, +2] range; deep_water and
+# lava sit in columns the player can't reach the floor of yet.
+const _WATER_DEPTH: Dictionary = {
+	"shallow_water": 1,
+	"ocean":         2,
+	"deep_water":    3,    # bottoms out at z=-3 as the abyssal trench floor
+	"trench":        99,   # the trench itself is bottomless inside the playable range
+	"frozen_water":  1,
+	"lava":          99,
+}
+# Per-surface floor material. Shallow seas + frozen polar ice end on
+# a sandy seabed; deep ocean ends on the lightless trench floor (a
+# distinct terrain so the visual reads as a different ecological
+# zone, not just more sand).
+const _WATER_FLOOR_BY_SURFACE: Dictionary = {
+	"shallow_water": "sand",
+	"ocean":         "sand",
+	"deep_water":    "trench",
+	"frozen_water":  "sand",
+}
+const _WATER_FLOOR_DEFAULT: String = "sand"
+
+# One-tier subsurface substrate. Surface biomes that *aren't* pure
+# vegetation extend their material one z-level down (dune sand
+# carries sand, a bog floor is mud, a volcano hides a magma chamber,
+# a swamp sits on saturated sediment). Everything else (grass /
+# scrubland / ice / rock / etc.) just hits bedrock right away at
+# z=-1. Below z=-1 every land column is bedrock.
+const _SUBSURFACE_SUBSTRATE: Dictionary = {
+	"sand":  "sand",
+	"mud":   "mud",
+	"swamp": "mud",
+	"lava":  "lava",
+}
+
+# Resolves the visible topography at `(coord, z)`. The defaults are
+# semantically chosen so the *solid block* slot the maker reserves
+# at variant 0 fires everywhere the cell is actually monolithic
+# rock — subterranean bedrock, the seabed, the rock pillar of a
+# surface peak — without having to write column overrides for
+# every cell. Water columns and atmosphere stay `flat` so their
+# noisy variants still wave.
+func effective_topography(coord: Vector2i, z: int) -> String:
+	if column.has(coord):
+		var col: Dictionary = column[coord]
+		if col.has(z):
+			return String((col[z] as Dictionary).get("topography", ""))
+	if z == 0:
+		var topo: String = String(topography.get(coord, ""))
+		# A surface peak is the foot of a mountain pillar at z=0 —
+		# render it as a solid block. The apex (the actual "peak"
+		# cap icon) sits one or two levels up via column overrides.
+		return "solid" if topo == "peak" else topo
+	if z < 0:
+		# Geological substrates read as monolithic blocks (no
+		# climate jitter), so any *non-water* material gets the
+		# `solid` topo. Water columns stay `flat` so the wave UV
+		# warp still moves; air above the surface is `flat` so the
+		# solid_air translucency composes its fog cleanly.
+		var below_terrain: String = effective_terrain(coord, z)
+		if below_terrain == "rock" or below_terrain == "sand" \
+		or below_terrain == "mud" or below_terrain == "lava":
+			return "solid"
+		return "flat"
+	return "flat"
 
 # Classify a landmass by its share of the total map. Mirrors the
 # Civ-style archetype taxonomy:
