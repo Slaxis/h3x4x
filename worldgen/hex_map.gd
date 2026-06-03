@@ -35,6 +35,17 @@ var topography: Dictionary = {}   # Vector2i -> String (topography id at z=0)
 # looked up via the VegetationDef catalogue, not stored here.
 var vegetation: Dictionary = {}   # Vector2i -> String (tier)
 
+# Pollution overlay — post-apocalyptic feature placed by the module
+# worldgen (`_place_pollution`). Each entry is a single hex with one
+# pollution type id (e.g. "lixao", "dunas_vidro", "mancha_oleo")
+# matching a `PollutionDef` catalogue entry. Density scales with the
+# laser intensity: weak lasers leave the surface mostly clean,
+# strong lasers saturate every compatible biome with its pollution
+# variant. Renders as a topographic-style artifact on top of the
+# base + vegetation; the resolved name + educational lore are
+# resolved through PollutionDef.
+var pollution: Dictionary = {}    # Vector2i -> String (pollution type id)
+
 # Phase α.2 schema — sparse z-level overrides for everything that
 # isn't the default surface (z=0) + bedrock below + air above. Layout
 # is a column dict: `column[coord]` is a `Dictionary[int z, Hexel]`
@@ -96,6 +107,11 @@ func is_land(coord: Vector2i) -> bool:
 # through a VegetationDef lookup.
 func vegetation_at(coord: Vector2i) -> String:
 	return String(vegetation.get(coord, "low"))
+
+# Pollution type at `coord`, or "" when the hex is clean. Callers
+# look the id up in PollutionDef to surface the resolved name + lore.
+func pollution_at(coord: Vector2i) -> String:
+	return String(pollution.get(coord, ""))
 
 # --- z-level access ---------------------------------------------------------
 
