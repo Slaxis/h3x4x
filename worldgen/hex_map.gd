@@ -6,8 +6,47 @@
 class_name HexMap
 extends RefCounted
 
-# River kinds — used by both Hydrology and the renderer.
+# River kinds — used by Hydrology to tag emitted edges with a relative
+# strength (kept for backward-compat with debug code; the renderer
+# reads width from `river_cells` instead). RIVER_RIVER is the brawnier
+# of the two; RIVER_STREAM is the lighter end.
 enum { RIVER_STREAM, RIVER_RIVER }
+
+# River widths — read by the renderer to pick the matching mask atlas.
+# Three tiers in escalation:
+#   • RIACHO     — small stream, thin line
+#   • RIO        — normal river, medium body
+#   • CAUDALOSO  — mighty river, thick body
+const RIVER_WIDTH_RIACHO:    String = "riacho"
+const RIVER_WIDTH_RIO:       String = "rio"
+const RIVER_WIDTH_CAUDALOSO: String = "caudaloso"
+
+# River contents — what's actually flowing in the channel. Worldgen
+# mutates content as the river crosses contaminating biomes (a clean
+# stream entering a Lamaçal Químico emerges as `poluida` downstream;
+# a river passing through a Pântano emerges as `pantano` water).
+#   • LIMPA   — pristine water, default
+#   • PANTANO — swamp-tinted water (entered/exited a marsh)
+#   • POLUIDA — toxic-polluted water (crossed mud/lamacal/swamp pollution)
+#   • CINZA   — ash-saturated water (crossed a queimada)
+#   • LAVA    — molten lava (volcanic origin)
+const RIVER_CONTENT_LIMPA:         String = "limpa"
+const RIVER_CONTENT_PANTANO:       String = "pantano"
+const RIVER_CONTENT_POLUIDA:       String = "poluida"
+const RIVER_CONTENT_CINZA:         String = "cinza"
+const RIVER_CONTENT_VERY_POLLUTED: String = "very_polluted"
+const RIVER_CONTENT_LAVA:          String = "lava"
+
+# River cell kinds — drives the renderer to pick the right atlas.
+#   • NORMAL    — mask-based (default), 64 variantes (6-bit edge mask)
+#   • NASCENTE  — bolinha + pedras + spoke pra aresta
+#   • FOZ       — triângulo do centro pros 3 pontos da aresta (delta)
+#   • CACHOEIRA — sinaliza que apex_z > 0; renderer escolhe top/meio/base
+#                  conforme o z_hexel do layer
+const RIVER_KIND_NORMAL:    String = "normal"
+const RIVER_KIND_NASCENTE:  String = "nascente"
+const RIVER_KIND_FOZ:       String = "foz"
+const RIVER_KIND_CACHOEIRA: String = "cachoeira"
 
 var width: int = 0
 var height: int = 0
@@ -74,6 +113,11 @@ const Z_MAX: int =  +3
 
 # Hydrology — populated by Hydrology.compute().
 var rivers: Array = []            # Array of { from: Vector2i, to: Vector2i, kind: int }
+# Per-cell flow accumulation from the hydrology pass — kept around so
+# downstream passes can derive river width from the flow values
+# (more flow = larger channel). Same units as the hydrology thresholds
+# (rainfall weight units). Only river-bearing cells are populated.
+var river_flow: Dictionary = {}   # Vector2i -> float
 var lakes: Dictionary = {}        # Vector2i -> bool (closed-basin sinks)
 var peaks: Array[Vector2i] = []   # local altitude maxima on land
 # Cells along a river whose source is a `lava` hex — populated by
@@ -82,6 +126,20 @@ var peaks: Array[Vector2i] = []   # local altitude maxima on land
 # (until the chain dies in the sea or a lake), instead of switching
 # back to water the moment the river leaves the lava cell itself.
 var lava_river_cells: Dictionary = {}
+
+# Per-cell river data — built by the module worldgen from `rivers`,
+# `pollution`, and biome crossings. The renderer reads ONLY this dict
+# (not `rivers`) so width / content / waterfall info can vary per cell
+# independent of the edge graph. Each entry:
+#   {
+#     width:        String ("riacho"|"rio"|"caudaloso"),
+#     content:      String ("limpa"|"pantano"|"poluida"|"cinza"|"lava"),
+#     mask:         int    (6-bit edge mask, same encoding as before),
+#     is_waterfall: bool   (cascade marker for z-transition cells),
+#     apex_z:       int    (source z-level — 0 for surface rivers, >0
+#                           for mountain-spring / volcano sources),
+#   }
+var river_cells: Dictionary = {}    # Vector2i -> Dictionary as above
 
 # Volcano cores placed by the module worldgen as a *feature pass*
 # (analogous to how `ContinentLayout` places island ellipses). Each

@@ -25,6 +25,7 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 	hexmap.rivers = []
 	hexmap.lakes = {}
 	hexmap.peaks = []
+	hexmap.river_flow = {}
 
 	if hexmap.coords.is_empty():
 		return
@@ -153,7 +154,10 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 		if hexmap.land.get(dest2, false):
 			accumulate[dest2] = float(accumulate.get(dest2, 0.0)) + carried2
 
-	# Emit river edges.
+	# Emit river edges + per-cell flow record. Downstream passes (the
+	# module worldgen) read river_flow to derive width tiers — the
+	# kind enum is kept for back-compat but the renderer doesn't use
+	# it directly anymore.
 	for coord: Vector2i in land_hexes:
 		if not flow_to.has(coord):
 			continue
@@ -166,3 +170,4 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 			"to": flow_to[coord],
 			"kind": kind,
 		})
+		hexmap.river_flow[coord] = flow_value
