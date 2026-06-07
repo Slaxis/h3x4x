@@ -43,13 +43,19 @@ const DEFAULT_MAX_ATTEMPTS: int = 32
 # update a loading overlay (Label, progress bar, etc) and the engine
 # can repaint. Use this from board.gd / loading scenes; tests and
 # headless callers should stick with `generate()`.
+# Both `laser` and `map_size` are passed as base-class `Selection` so
+# this engine-level runner stays agnostic of game-specific subclasses
+# (Laser, MapSize live in game/defs). Steps that need typed accessors
+# cast them down — `(ctx["laser"] as Laser).intensity` etc.
+#
+# map_size is required to be a Selection with `width()` and `height()`
+# methods — checked via duck-typing on the boundary.
 static func generate_async(
 	tree: SceneTree,
 	blueprint: Dictionary,
 	seed_base: int,
-	width: int,
-	height: int,
-	laser: Dictionary,
+	laser: Selection,
+	map_size: Selection,
 	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> Dictionary:
 	# Sync internals with a per-attempt yield. To avoid duplicating
@@ -59,13 +65,15 @@ static func generate_async(
 		push_error("WorldgenRunner.generate_async: empty blueprint")
 		return _empty_result()
 	var blueprint_id: String = String(blueprint.get("id", "<unknown>"))
+	var w: int = int(map_size.call("width"))
+	var h: int = int(map_size.call("height"))
 	Log.log(WorldgenRunner, "info",
 		("Worldgen starting: blueprint='%s' size=%dx%d seed_base=%d max_attempts=%d"
-			% [blueprint_id, width, height, seed_base, max_attempts]))
+			% [blueprint_id, w, h, seed_base, max_attempts]))
 	var last_failures: Array[String] = []
 	var last_hexmap: HexMap = null
 	for attempt: int in max_attempts:
-		var step_result: Dictionary = _attempt(blueprint, seed_base, attempt, width, height, laser)
+		var step_result: Dictionary = _attempt(blueprint, seed_base, attempt, laser, map_size)
 		if step_result.get("success", false):
 			return step_result
 		last_failures = step_result.get("failures", [])
@@ -88,22 +96,23 @@ static func generate_async(
 static func generate(
 	blueprint: Dictionary,
 	seed_base: int,
-	width: int,
-	height: int,
-	laser: Dictionary,
+	laser: Selection,
+	map_size: Selection,
 	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> Dictionary:
 	if blueprint == null or blueprint.is_empty():
 		push_error("WorldgenRunner.generate: empty blueprint")
 		return _empty_result()
 	var blueprint_id: String = String(blueprint.get("id", "<unknown>"))
+	var w: int = int(map_size.call("width"))
+	var h: int = int(map_size.call("height"))
 	Log.log(WorldgenRunner, "info",
 		("Worldgen starting: blueprint='%s' size=%dx%d seed_base=%d max_attempts=%d"
-			% [blueprint_id, width, height, seed_base, max_attempts]))
+			% [blueprint_id, w, h, seed_base, max_attempts]))
 	var last_failures: Array[String] = []
 	var last_hexmap: HexMap = null
 	for attempt: int in max_attempts:
-		var step_result: Dictionary = _attempt(blueprint, seed_base, attempt, width, height, laser)
+		var step_result: Dictionary = _attempt(blueprint, seed_base, attempt, laser, map_size)
 		if step_result.get("success", false):
 			return step_result
 		last_failures = step_result.get("failures", [])
@@ -122,7 +131,7 @@ static func generate(
 # hexmap, seed_used, attempts) or a FAILURE marker (success=false,
 # hexmap, failures). Shared by both `generate()` and `generate_async()`.
 static func _attempt(blueprint: Dictionary, seed_base: int, attempt: int,
-                      width: int, height: int, laser: Dictionary) -> Dictionary:
+                      laser: Selection, map_size: Selection) -> Dictionary:
 	var blueprint_id: String = String(blueprint.get("id", "<unknown>"))
 	var regions: Array          = blueprint.get("regions", [])
 	var globals_before: Array   = blueprint.get("globals_before", [])
@@ -131,9 +140,10 @@ static func _attempt(blueprint: Dictionary, seed_base: int, attempt: int,
 	var checks: Array           = blueprint.get("checks", [])
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_base + attempt
-	var hexmap: HexMap = _new_hexmap(width, height)
+	var hexmap: HexMap = _new_hexmap(int(map_size.call("width")), int(map_size.call("height")))
 	var ctx: Dictionary = {
-		"laser":         laser,
+		"laser":         laser,        # typed Laser Selection
+		"map_size":      map_size,     # typed MapSize Selection
 		"seed_base":     seed_base,
 		"seed_used":     rng.seed,
 		"attempt":       attempt,

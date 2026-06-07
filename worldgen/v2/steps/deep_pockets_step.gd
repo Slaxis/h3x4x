@@ -29,7 +29,7 @@ func apply(hexmap: HexMap, ctx: Dictionary, rng: RandomNumberGenerator) -> void:
 	var by_intensity: Array = _param(ctx, "count_by_intensity") as Array
 	if by_intensity.size() != 3:
 		return
-	var intensity: int = int(ctx.get("laser", {}).get("intensity", 0))
+	var intensity: int = int(ctx["laser"].intensity) if ctx.has("laser") else 0
 	var count: int = int(by_intensity[clampi(intensity, 0, 2)])
 	if count <= 0:
 		return

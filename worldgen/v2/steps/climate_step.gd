@@ -19,9 +19,12 @@ const PARAMS: Dictionary = {
 }
 
 func apply(hexmap: HexMap, ctx: Dictionary, rng: RandomNumberGenerator) -> void:
-	var laser: Dictionary = ctx.get("laser", {})
-	var t_idx: int  = int(laser.get("temperature", 1))
-	var h_idx: int  = int(laser.get("hemisphere",  1))
+	# ctx["laser"] is a typed Selection (Laser). Read axis properties
+	# directly; `temperature` is a legacy alias on Laser that maps to
+	# `wavelength` (IR/VIS/UV). `hemisphere` isn't typed yet — falls
+	# back to int default until Desembarque Selection lands.
+	var t_idx: int  = int(ctx["laser"].temperature) if ctx.has("laser") else 1
+	var h_idx: int  = int(ctx.get("hemisphere", 1))
 	var temp_base_arr: Array = _param(ctx, "temp_base_by_temperature") as Array
 	var hum_bias_arr:  Array = _param(ctx, "hum_bias_by_temperature") as Array
 	var temp_base: float = float(temp_base_arr[clampi(t_idx, 0, temp_base_arr.size() - 1)])

@@ -98,7 +98,7 @@ func _resolve_land_ratio(ctx: Dictionary) -> float:
 		return fixed
 	var by_temp: Array = _param(ctx, "land_ratio_by_temperature") as Array
 	if by_temp.size() == 3:
-		var t: int = int(ctx.get("laser", {}).get("temperature", 1))
+		var t: int = int(ctx["laser"].temperature) if ctx.has("laser") else 1
 		return float(by_temp[clampi(t, 0, 2)])
 	return 0.5
 
