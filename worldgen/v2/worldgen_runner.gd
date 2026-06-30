@@ -244,7 +244,7 @@ static func _run_partitions(regions: Array, hexmap: HexMap, ctx: Dictionary,
 		var class_name_str: String = String((partition_cfg as Dictionary).get("class", ""))
 		if class_name_str == "":
 			return "region '%s' partition missing 'class' field" % region_id
-		var partition_script: Script = God.script(class_name_str)
+		var partition_script: Script = God.media.script(class_name_str)
 		if partition_script == null:
 			return "region '%s' partition class '%s' not found" % [region_id, class_name_str]
 		var partition: RegionPartition = partition_script.new() as RegionPartition
@@ -273,7 +273,7 @@ static func _run_steps(steps: Array, hexmap: HexMap, ctx: Dictionary,
 		var class_name_str: String = String(step_entry.get("class", ""))
 		if class_name_str == "":
 			return "step entry missing 'class' field: %s" % str(step_entry)
-		var step_script: Script = God.script(class_name_str)
+		var step_script: Script = God.media.script(class_name_str)
 		if step_script == null:
 			return "step class '%s' not found" % class_name_str
 		var step: WorldgenStep = step_script.new() as WorldgenStep
@@ -297,7 +297,7 @@ static func _run_checks(checks: Array, hexmap: HexMap, ctx: Dictionary) -> Array
 		if class_name_str == "":
 			failures.append("check entry missing 'class' field: %s" % str(check_entry))
 			continue
-		var check_script: Script = God.script(class_name_str)
+		var check_script: Script = God.media.script(class_name_str)
 		if check_script == null:
 			failures.append("check class '%s' not found" % class_name_str)
 			continue
