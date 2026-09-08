@@ -43,19 +43,19 @@ const DEFAULT_MAX_ATTEMPTS: int = 32
 # update a loading overlay (Label, progress bar, etc) and the engine
 # can repaint. Use this from board.gd / loading scenes; tests and
 # headless callers should stick with `generate()`.
-# Both `laser` and `map_size` are passed as base-class `Slate` so
+# Both `laser` and `map_size` are passed as base-class `Snapshot` so
 # this engine-level runner stays agnostic of game-specific subclasses
 # (Laser, MapSize live in game/defs). Steps that need typed accessors
 # cast them down — `(ctx["laser"] as Laser).intensity` etc.
 #
-# map_size is required to be a Slate with `width()` and `height()`
+# map_size is required to be a Snapshot with `width()` and `height()`
 # methods — checked via duck-typing on the boundary.
 static func generate_async(
 	tree: SceneTree,
 	blueprint: Dictionary,
 	seed_base: int,
-	laser: Slate,
-	map_size: Slate,
+	laser: Snapshot,
+	map_size: Snapshot,
 	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> Dictionary:
 	# Sync internals with a per-attempt yield. To avoid duplicating
@@ -96,8 +96,8 @@ static func generate_async(
 static func generate(
 	blueprint: Dictionary,
 	seed_base: int,
-	laser: Slate,
-	map_size: Slate,
+	laser: Snapshot,
+	map_size: Snapshot,
 	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> Dictionary:
 	if blueprint == null or blueprint.is_empty():
@@ -131,7 +131,7 @@ static func generate(
 # hexmap, seed_used, attempts) or a FAILURE marker (success=false,
 # hexmap, failures). Shared by both `generate()` and `generate_async()`.
 static func _attempt(blueprint: Dictionary, seed_base: int, attempt: int,
-                      laser: Slate, map_size: Slate) -> Dictionary:
+                      laser: Snapshot, map_size: Snapshot) -> Dictionary:
 	var blueprint_id: String = String(blueprint.get("id", "<unknown>"))
 	var regions: Array          = blueprint.get("regions", [])
 	var globals_before: Array   = blueprint.get("globals_before", [])
@@ -142,8 +142,8 @@ static func _attempt(blueprint: Dictionary, seed_base: int, attempt: int,
 	rng.seed = seed_base + attempt
 	var hexmap: HexMap = _new_hexmap(int(map_size.call("width")), int(map_size.call("height")))
 	var ctx: Dictionary = {
-		"laser":         laser,        # typed Laser Slate
-		"map_size":      map_size,     # typed MapSize Slate
+		"laser":         laser,        # typed Laser Snapshot
+		"map_size":      map_size,     # typed MapSize Snapshot
 		"seed_base":     seed_base,
 		"seed_used":     rng.seed,
 		"attempt":       attempt,
