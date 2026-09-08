@@ -19,10 +19,10 @@ const PARAMS: Dictionary = {
 }
 
 func apply(hexmap: HexMap, ctx: Dictionary, rng: RandomNumberGenerator) -> void:
-	# ctx["laser"] is a typed Snapshot (Laser). Read axis properties
+	# ctx["laser"] is a typed Record (Laser). Read axis properties
 	# directly; `temperature` is a legacy alias on Laser that maps to
 	# `wavelength` (IR/VIS/UV). `hemisphere` isn't typed yet — falls
-	# back to int default until Desembarque Snapshot lands.
+	# back to int default until Desembarque Record lands.
 	var t_idx: int  = int(ctx["laser"].temperature) if ctx.has("laser") else 1
 	var h_idx: int  = int(ctx.get("hemisphere", 1))
 	var temp_base_arr: Array = _param(ctx, "temp_base_by_temperature") as Array

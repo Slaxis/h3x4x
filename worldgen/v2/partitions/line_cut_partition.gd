@@ -115,7 +115,7 @@ func _resolve_angle(ctx: Dictionary, rng: RandomNumberGenerator) -> float:
 		return rng.randf_range(float(range_cfg[0]), float(range_cfg[1]))
 	var by_intensity: Array = _param(ctx, "angle_deg_by_intensity") as Array
 	if by_intensity.size() == 3:
-		# ctx["laser"] is a Snapshot (typed Laser) — read via property access.
+		# ctx["laser"] is a Record (typed Laser) — read via property access.
 		var intensity: int = int(ctx["laser"].intensity) if ctx.has("laser") else 0
 		return float(by_intensity[clampi(intensity, 0, 2)])
 	return float(_param(ctx, "angle_deg"))
