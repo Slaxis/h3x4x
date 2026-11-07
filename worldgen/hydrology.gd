@@ -1,6 +1,6 @@
 # Hydrology — turns an elevation+humidity field into rivers and lakes.
-# Pure H3X4X. Mutates the HexMap in place: fills `rivers`, `lakes`,
-# `peaks`.
+# Pure H3X4X. Mutates the HexMap in place: fills `rivers`, `river_flow`,
+# `lakes`, `peaks`.
 #
 # Algorithm:
 #   1. Per land hex h, flow_to[h] = the lowest neighbor.
@@ -14,13 +14,12 @@
 #      edge `from → flow_to`; crossing `river_threshold` upgrades the
 #      edge to RIVER_RIVER. River edges include the discharge edge into
 #      the sea (a river mouth).
-#   4. Local altitude maxima on land are stored as `peaks` (for future
-#      use — debug, peak overlays, etc.).
+#   4. Local altitude maxima on land are stored as `peaks`.
 class_name Hydrology
 
 # Each hex contributes 0.5 + humidity/100 to flow accumulation. So
 # weights range from 0.5 (parched) to 1.5 (saturated), and a humid
-# laser world naturally grows more rivers without retuning thresholds.
+# world naturally grows more rivers without retuning thresholds.
 static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_threshold: float = 40.0) -> void:
 	hexmap.rivers = []
 	hexmap.lakes = {}
@@ -60,10 +59,9 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 			# A plateau (some neighbours at the same elevation) just
 			# has no flow direction, but isn't a depression: the
 			# elevation smoothing step flattens many peaks into
-			# plateaus and we DO NOT want those marked as lakes
-			# (the cap-overlay would render shallow water sitting
-			# on top of a rock mountain). Edge-of-map hexes with no
-			# in-map neighbours discharge off-map — still not a lake.
+			# plateaus and we DO NOT want those marked as lakes.
+			# Edge-of-map hexes with no in-map neighbours discharge
+			# off-map — still not a lake.
 			if any_neighbor and not any_equal_neighbor:
 				hexmap.lakes[coord] = true
 			# No flow_to entry — accumulation terminates here.
@@ -154,10 +152,7 @@ static func compute(hexmap: HexMap, stream_threshold: float = 12.0, river_thresh
 		if hexmap.land.get(dest2, false):
 			accumulate[dest2] = float(accumulate.get(dest2, 0.0)) + carried2
 
-	# Emit river edges + per-cell flow record. Downstream passes (the
-	# module worldgen) read river_flow to derive width tiers — the
-	# kind enum is kept for back-compat but the renderer doesn't use
-	# it directly anymore.
+	# Emit river edges + per-cell flow record.
 	for coord: Vector2i in land_hexes:
 		if not flow_to.has(coord):
 			continue

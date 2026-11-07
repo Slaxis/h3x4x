@@ -5,10 +5,7 @@
 #
 # Checks are read-only: they observe `hexmap` and `ctx` but never
 # mutate. The `failure_message()` is the diagnostic shown to the
-# blueprint author / modder when the invariant fails — make it
-# actionable ("expected N peaks at z=2, got M").
-#
-# See `docs/worldgen-v2.md` for the check inventory.
+# blueprint author when the invariant fails, so make it actionable.
 class_name WorldgenCheck
 extends RefCounted
 

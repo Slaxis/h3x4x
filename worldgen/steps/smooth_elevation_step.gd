@@ -1,7 +1,7 @@
 # SmoothElevationStep — relaxation pass over the elevation field.
-# Softens the noise into graded slopes before sea-level is picked,
+# Softens the noise into graded slopes before sea level is picked,
 # so the land ratio still respects the target via the percentile cut
-# downstream. Same algorithm as v1 HexMapGen's smoothing loop.
+# downstream.
 class_name SmoothElevationStep
 extends WorldgenStep
 

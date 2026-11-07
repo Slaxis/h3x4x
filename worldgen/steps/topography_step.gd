@@ -1,6 +1,5 @@
 # TopographyStep — derives a cap (peak / round / plateau / flat) per
-# coord from elevation. Thresholds match the v1 Sugar Loaf values by
-# default but can be tuned per blueprint. Water cells stay `flat`.
+# coord from elevation. Water cells stay `flat`.
 class_name TopographyStep
 extends WorldgenStep
 
