@@ -6,6 +6,7 @@
 # Checks are read-only: they observe `hexmap` and `ctx` but never
 # mutate. The `failure_message()` is the diagnostic shown to the
 # blueprint author when the invariant fails, so make it actionable.
+@abstract
 class_name WorldgenCheck
 extends RefCounted
 
@@ -14,13 +15,11 @@ extends RefCounted
 # can't override const in subclasses, so reading the schema goes through
 # reflection via `_schema()`.
 
-# Pure-read invariant test. Override in subclasses.
-func passes(_hexmap: HexMap, _ctx: Dictionary) -> bool:
-	return true
+# Pure-read invariant test: every check writes its own.
+@abstract func passes(hexmap: HexMap, ctx: Dictionary) -> bool
 
-# Diagnostic when `passes()` returns false. Override in subclasses.
-func failure_message(_hexmap: HexMap, _ctx: Dictionary) -> String:
-	return ""
+# Diagnostic when `passes()` returns false: every check writes its own.
+@abstract func failure_message(hexmap: HexMap, ctx: Dictionary) -> String
 
 # Same plumbing as WorldgenStep — reads the current check's config
 # entry from `ctx`. The runner stashes the JSON entry under

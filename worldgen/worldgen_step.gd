@@ -4,6 +4,7 @@
 # Each step mutates `hexmap` in place. `ctx` is a Dictionary the runner
 # threads through every step, carrying the current step's config. `rng` is
 # seeded from the attempt (`seed_base + attempt`).
+@abstract
 class_name WorldgenStep
 extends RefCounted
 
@@ -17,9 +18,8 @@ extends RefCounted
 # The base class does NOT declare PARAMS: GDScript can't override a const in
 # a subclass, so the schema is read by reflection in `_schema()`.
 
-# The step's entry point. Override in subclasses.
-func apply(_hexmap: HexMap, _ctx: Dictionary, _rng: RandomNumberGenerator) -> void:
-	pass
+# The step's entry point: every step writes its own.
+@abstract func apply(hexmap: HexMap, ctx: Dictionary, rng: RandomNumberGenerator) -> void
 
 func _config(ctx: Dictionary) -> Dictionary:
 	return ctx.get("step_config", {})
