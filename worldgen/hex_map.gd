@@ -20,6 +20,8 @@ var island_of: Dictionary = {}    # Vector2i -> int (island index, -1 if water)
 var islands: Array = []           # Array of Array[Vector2i], one per landmass
 var topography: Dictionary = {}   # Vector2i -> String (flat, plateau, round, peak)
 var sea_level: float = 0.0
+# The regions of the template that drew the map: id -> Array[Vector2i], its cells (J154).
+var regions: Dictionary = {}
 
 # Filled by Hydrology.compute().
 var rivers: Array = []            # Array of { from: Vector2i, to: Vector2i, kind: int }

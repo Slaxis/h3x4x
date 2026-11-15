@@ -1,70 +1,133 @@
-# WorldgenRunner — runs a blueprint's steps, verifies its checks and retries
-# on failure. Stateless: `generate()` does the whole pipeline.
+# WorldgenRunner — draws maps from a template until one holds: it runs the
+# template's steps, judges the map with its checks and, when one fails, draws
+# again from another seed, as Dwarf Fortress rejects its worlds. Stateless:
+# `generate()` does the whole pipeline.
 #
-# A blueprint is a Dictionary, usually a JSON Thing:
+# A template is a Dictionary, usually a JSON Thing of the def `map_template`:
 #   {
-#     "id":     String,
-#     "steps":  [ { "class": "BaseElevationStep", <params> }, ... ],
-#     "checks": [ { "class": "WaterPctInRange", <params> }, ... ],
+#     "id":       String,
+#     "regions":  [ { "id": "mid", "at": [0.5, 0.5], "radius": 0.13 }, ... ],
+#     "steps":    [ { "class": "BaseElevationStep", <params> }, ... ],
+#     "checks":   [ { "class": "WaterPctInRange", <params> }, ... ],
+#     "attempts": int, optional: how many maps it may draw,
 #   }
 #
-# Determinism: each attempt seeds its RNG from `seed_base + attempt`, so the
-# same blueprint, seed and size always give the same map.
+# A region is a disk in fractions of the map, so a template draws the same
+# shape at any size: `at` is its centre, as shares of the width and the height,
+# and `radius` a share of the shorter side. The steps read the cells of each
+# region in `ctx["regions"]`, and the map keeps them in `HexMap.regions` (J154).
+#
+# Determinism: the first attempt seeds its RNG with `seed_base` itself, and the
+# next ones with a seed derived from it and the attempt, so the same template,
+# seed and size always give the same map, and two seeds never end on one map.
 class_name WorldgenRunner
 
 const DEFAULT_MAX_ATTEMPTS: int = 32
+# How far a flat-top hex column sits from the next, in rows: 1.5 / sqrt(3).
+const COLUMN_STEP: float = 0.866
 
 # Returns:
 #   {
 #     "hexmap":    HexMap,
 #     "seed_used": int (the seed of the attempt that passed, -1 if none did),
-#     "attempts":  int (how many tries it took),
+#     "attempts":  int (how many maps it drew),
 #     "failures":  Array[String] (empty on success),
+#     "rejected":  Dictionary (check class -> how many maps it rejected),
 #   }
-# When every attempt fails, the last map comes back with its failures, so a
-# blueprint author can see what went wrong.
+# When every attempt fails, the last map comes back with its failures and a
+# `seed_used` of -1: a caller never plays it, and the template's author sees
+# what went wrong. A `max_attempts` below 0 takes the template's `attempts`.
 static func generate(
-	blueprint: Dictionary,
+	template: Dictionary,
 	seed_base: int,
 	width: int,
 	height: int,
-	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+	max_attempts: int = -1,
 ) -> Dictionary:
-	if blueprint.is_empty():
-		push_error("WorldgenRunner.generate: empty blueprint")
+	if template.is_empty():
+		push_error("WorldgenRunner.generate: empty template")
 		return {
 			"hexmap":    HexMap.new(),
 			"seed_used": -1,
 			"attempts":  0,
-			"failures":  ["empty blueprint"],
+			"failures":  ["empty template"],
+			"rejected":  {},
 		}
-	var steps: Array = blueprint.get("steps", [])
-	var checks: Array = blueprint.get("checks", [])
+	if max_attempts < 0:
+		max_attempts = int(template.get("attempts", DEFAULT_MAX_ATTEMPTS))
+	var steps: Array = template.get("steps", [])
+	var checks: Array = template.get("checks", [])
+	var regions: Dictionary = regions_of(template, width, height)
 	var hexmap: HexMap = null
 	var failures: Array[String] = []
+	var rejected: Dictionary = {}
 	for attempt: int in max_attempts:
 		var rng := RandomNumberGenerator.new()
-		rng.seed = seed_base + attempt
-		var ctx: Dictionary = {}
+		rng.seed = attempt_seed(seed_base, attempt)
+		var ctx: Dictionary = { "regions": regions }
 		hexmap = _new_hexmap(width, height)
+		for id: String in regions:
+			var cells: Array[Vector2i] = []
+			cells.assign((regions[id] as Dictionary).keys())
+			hexmap.regions[id] = cells
 		var step_error: String = _run_steps(steps, hexmap, ctx, rng)
-		failures = [step_error] as Array[String] if step_error != "" else _run_checks(checks, hexmap, ctx)
+		if step_error != "":
+			failures = [step_error] as Array[String]
+			rejected["steps"] = int(rejected.get("steps", 0)) + 1
+		else:
+			failures = _run_checks(checks, hexmap, ctx, rejected)
 		if failures.is_empty():
 			return {
 				"hexmap":    hexmap,
 				"seed_used": rng.seed,
 				"attempts":  attempt + 1,
 				"failures":  failures,
+				"rejected":  rejected,
 			}
 	Log.log(WorldgenRunner, "error",
-		("Blueprint '%s' could not satisfy its checks in %d attempts. Last failures: %s"
-			% [String(blueprint.get("id", "<unknown>")), max_attempts, str(failures)]))
+		("Template '%s' could not satisfy its checks in %d attempts. Last failures: %s"
+			% [String(template.get("id", "<unknown>")), max_attempts, str(failures)]))
 	return {
 		"hexmap":    hexmap,
 		"seed_used": -1,
 		"attempts":  max_attempts,
 		"failures":  failures,
+		"rejected":  rejected,
 	}
+
+# The seed of one attempt: the seed itself first, then one derived from it and
+# the attempt. Attempt k of a seed is never the first map of seed + k, so two
+# neighbouring seeds do not end on the same map when the first one fails (J154).
+static func attempt_seed(seed_base: int, attempt: int) -> int:
+	if attempt == 0:
+		return seed_base
+	return SeedRng.derive(seed_base, "map attempt %d" % attempt)
+
+# The cells of each region of a template at this size, each with how deep inside
+# the region it lies: 1 at the centre, 0 at the rim. Region id -> { Vector2i: depth }.
+static func regions_of(template: Dictionary, width: int, height: int) -> Dictionary:
+	var out: Dictionary = {}
+	var regions: Array = template.get("regions", [])
+	if regions.is_empty():
+		return out
+	var coords: Array[Vector2i] = HexMap.rect_coords(maxi(width, 1), maxi(height, 1))
+	var across: float = float(maxi(width - 1, 1)) * COLUMN_STEP
+	var down: float = float(maxi(height - 1, 1))
+	var side: float = minf(across, down)
+	for entry_v: Variant in regions:
+		if not entry_v is Dictionary:
+			continue
+		var entry: Dictionary = entry_v
+		var at: Array = entry.get("at", [0.5, 0.5])
+		var centre := Vector2(float(at[0]) * across, float(at[1]) * down)
+		var reach: float = maxf(float(entry.get("radius", 0.1)) * side, 0.5)
+		var cells: Dictionary = {}
+		for c: Vector2i in coords:
+			var depth: float = 1.0 - Vector2(float(c.x) * COLUMN_STEP, float(HexMap.row_of(c))).distance_to(centre) / reach
+			if depth >= 0.0:
+				cells[c] = depth
+		out[String(entry.get("id", ""))] = cells
+	return out
 
 # Instantiates each step by class name and runs it. Returns "" on success, or
 # an error message that counts as a failed attempt.
@@ -88,30 +151,34 @@ static func _run_steps(steps: Array, hexmap: HexMap, ctx: Dictionary,
 	ctx.erase("step_config")
 	return ""
 
-# Runs every check, so one retry reports them all. Returns the failure
-# messages, empty on success.
-static func _run_checks(checks: Array, hexmap: HexMap, ctx: Dictionary) -> Array[String]:
+# Runs every check, so one retry reports them all, and counts in `rejected` the
+# maps each check turned down. Returns the failure messages, empty on success.
+static func _run_checks(checks: Array, hexmap: HexMap, ctx: Dictionary, rejected: Dictionary) -> Array[String]:
 	var failures: Array[String] = []
 	for entry_v: Variant in checks:
 		if not entry_v is Dictionary:
 			failures.append("check entry is not a Dictionary: %s" % str(entry_v))
+			rejected["checks"] = int(rejected.get("checks", 0)) + 1
 			continue
 		var entry: Dictionary = entry_v
 		var class_id: String = String(entry.get("class", ""))
+		var failure: String = ""
+		var script: Script = God.media.script(class_id) if class_id != "" else null
+		var check: WorldgenCheck = script.new() as WorldgenCheck if script != null else null
 		if class_id == "":
-			failures.append("check entry missing 'class' field: %s" % str(entry))
-			continue
-		var script: Script = God.media.script(class_id)
-		if script == null:
-			failures.append("check class '%s' not found" % class_id)
-			continue
-		var check: WorldgenCheck = script.new() as WorldgenCheck
-		if check == null:
-			failures.append("check class '%s' is not a WorldgenCheck" % class_id)
-			continue
-		ctx["check_config"] = entry
-		if not check.passes(hexmap, ctx):
-			failures.append(check.failure_message(hexmap, ctx))
+			failure = "check entry missing 'class' field: %s" % str(entry)
+		elif script == null:
+			failure = "check class '%s' not found" % class_id
+		elif check == null:
+			failure = "check class '%s' is not a WorldgenCheck" % class_id
+		else:
+			ctx["check_config"] = entry
+			if not check.passes(hexmap, ctx):
+				failure = check.failure_message(hexmap, ctx)
+		if failure != "":
+			failures.append(failure)
+			var key: String = class_id if class_id != "" else "checks"
+			rejected[key] = int(rejected.get(key, 0)) + 1
 	ctx.erase("check_config")
 	return failures
 
