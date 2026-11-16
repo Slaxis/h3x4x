@@ -1,26 +1,206 @@
-# HexBoard — draws a board of flat-colored hex tiles, top-down.
+# HexBoard — draws a board of hex tiles: flat colours seen from above, or columns
+# that rise from the floor of the board to their tops (J170). Generic H3X4X.
 #
-# No tile outlines: tiles are filled and slightly inflated so that
-# neighbours sharing a color merge into a single uniform region. The
-# hex grid only shows as the boundary where the color changes.
-# Generic H3X4X — feed it a coordinate -> Color map.
+# Flat: feed `set_tiles` a coordinate -> Color map. No tile outlines: tiles are
+# filled and slightly inflated so that neighbours sharing a colour merge into a
+# single uniform region, and the grid only shows where the colour changes.
+#
+# Columns: `add_image` puts an image in the atlas of the board and gives its id, and
+# `set_columns` takes a HexColumn per hex. A level of height lifts a hex by `level`
+# pixels up the screen and nothing else moves, so the walls the camera sees are the
+# ones that face the bottom of the screen, each with its `light`, left to right. The
+# whole board is one list of triangles over one texture, built once and drawn in a
+# single call, back to front: first what lies under the liquids, then the liquids as
+# one translucent sheet, then all that stands above them. `set_tiles` then tints the
+# top of each column by `tint` without building it again, as `set_overlay` changes
+# the images a column keeps a place for; `pick` finds the column under a point, the
+# front ones first, and `top_of` says where a column's top is.
 class_name HexBoard
 extends Node2D
+
+const ATLAS_WIDTH: int = 2048
+const GUTTER: int = 8          # clear pixels around each image of the atlas, so its mipmaps stay apart
+const WHITE: int = 8           # the white square of the atlas, which the plain triangles read
+const NONE: float = -1.0e9
 
 var layout: HexLayout = HexLayout.new()
 var seam: float = 1.0   # outward inflation (px) so same-color tiles fuse
 
+var level: float = 8.0                     # the pixels a level of height lifts a top
+var floor_level: float = -4.0              # the bottom of the columns at the edge of the board, in levels
+var light: PackedFloat32Array = PackedFloat32Array([0.86, 0.70, 0.56])   # the walls seen, left to right
+var seam_shade: float = 0.78               # the line between two levels of a wall, against its band
+var seam_width: float = 0.6                # its width, in pixels
+var lift_light: float = 0.0                # how much brighter a top draws for each level above 0
+var tint: float = 0.0                      # how much the colours of `set_tiles` cover the tops of the columns
+
 var _tiles: Dictionary = {}  # Vector2i -> Color
+var _columns: Array[HexColumn] = []
+var _at: Dictionary = {}                   # Vector2i -> its index in _columns
+var _images: Array[Image] = []
+var _regions: Array[Rect2] = []            # the place of each image in the atlas, in UV
+var _atlas: ImageTexture = null
+var _white: Vector2 = Vector2.ZERO         # the UV of the middle of the white square
+var _corners: PackedVector2Array = PackedVector2Array()   # the corners of a hex, from its centre
+var _box: Rect2 = Rect2()                  # the box of a hex, from its centre: where its images go
+var _faces: Array[Dictionary] = []         # the walls seen: { dir, a, b, light }
+var _behind := PackedInt32Array()          # the neighbour each wall seen of each column faces, -1 none
+var _points := PackedVector2Array()
+var _colors := PackedColorArray()
+var _uvs := PackedVector2Array()
+var _indices := PackedInt32Array()
+var _tint_at := PackedInt32Array()         # the first point of each column's tint
+var _overlay_at := PackedInt32Array()      # the first point of each column's overlays
+var _bright := PackedFloat32Array()        # the light of each column's top
+var _lows := PackedFloat32Array()          # each wall seen of each column: the level it goes down to
+var _low_level: float = 0.0
+var _high_level: float = 0.0
+
+func _init() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 
 func set_tiles(tiles: Dictionary) -> void:
 	_tiles = tiles
+	if not _columns.is_empty():
+		_apply_tints()
 	queue_redraw()
 
 func tile_count() -> int:
 	return _tiles.size()
 
-# Pixel-space bounding box of all tiles, padded by one hex.
+# --- Columns ---
+
+# Puts an image in the atlas of the board, for the columns to draw by its id.
+func add_image(image: Image) -> int:
+	_images.append(_rgba8(image))
+	_atlas = null
+	return _images.size() - 1
+
+func image_count() -> int:
+	return _images.size()
+
+# The atlas of the board, every image added in one texture with its mipmaps; null
+# before the first columns.
+func atlas() -> Texture2D:
+	return _atlas
+
+func has_columns() -> bool:
+	return not _columns.is_empty()
+
+func column_of(coord: Vector2i) -> HexColumn:
+	var i: int = int(_at.get(coord, -1))
+	return _columns[i] if i >= 0 else null
+
+func set_columns(columns: Array[HexColumn]) -> void:
+	_columns = columns
+	_at.clear()
+	for i: int in columns.size():
+		_at[columns[i].coord] = i
+	if _atlas == null:
+		_bake()
+	_read_shape()
+	_build()
+	_apply_tints()
+	queue_redraw()
+
+# Puts an image, by its id, in one of the places a column keeps over its images,
+# with its alpha, or empties it with -1; the board shows it at its next frame. An
+# image added after the columns were set shows once they are set again.
+func set_overlay(coord: Vector2i, place: int, tile: int, alpha: float = 1.0) -> void:
+	var i: int = int(_at.get(coord, -1))
+	if i < 0 or place < 0 or place >= _columns[i].overlays or i >= _overlay_at.size():
+		return
+	var first: int = _overlay_at[i] + place * 4
+	if tile < 0 or tile >= _regions.size() or alpha <= 0.0:
+		for k: int in 4:
+			_colors[first + k] = Color(0.0, 0.0, 0.0, 0.0)
+			_uvs[first + k] = _white
+	else:
+		var region: Rect2 = _regions[tile]
+		var color := Color(_bright[i], _bright[i], _bright[i], alpha)
+		_uvs[first] = region.position
+		_uvs[first + 1] = Vector2(region.end.x, region.position.y)
+		_uvs[first + 2] = region.end
+		_uvs[first + 3] = Vector2(region.position.x, region.end.y)
+		for k: int in 4:
+			_colors[first + k] = color
+	queue_redraw()
+
+# How many points the columns are drawn with, for whoever measures the board.
+func point_count() -> int:
+	return _points.size()
+
+# The pixels a column's top stands above its hex on the ground plane.
+func lift_of(coord: Vector2i) -> float:
+	var i: int = int(_at.get(coord, -1))
+	return _columns[i].surface * level if i >= 0 else 0.0
+
+# Where the middle of a column's top is drawn.
+func top_of(coord: Vector2i) -> Vector2:
+	return layout.hex_to_pixel(coord) - Vector2(0.0, lift_of(coord))
+
+# The hex whose column covers a point, testing the columns in front first: its top
+# or one of its walls. Off the columns, the hex under the point on the ground.
+func pick(point: Vector2) -> Vector2i:
+	if _columns.is_empty():
+		return layout.pixel_to_hex(point)
+	var seen: Dictionary = {}
+	var found: Array[Vector3] = []
+	var steps: int = maxi(int(ceilf((_high_level - _low_level) * 4.0)), 1)
+	for s: int in steps + 1:
+		var at: float = lerpf(_low_level, _high_level, float(s) / float(steps))
+		var base: Vector2i = layout.pixel_to_hex(point + Vector2(0.0, at * level))
+		for k: int in 7:
+			var coord: Vector2i = base if k == 6 else Hex.neighbor(base, k)
+			if seen.has(coord):
+				continue
+			seen[coord] = true
+			var i: int = int(_at.get(coord, -1))
+			if i >= 0:
+				var centre: Vector2 = layout.hex_to_pixel(coord)
+				found.append(Vector3(centre.y, centre.x, float(i)))
+	found.sort()
+	for k: int in range(found.size() - 1, -1, -1):
+		var i: int = int(found[k].z)
+		if _covers(i, point):
+			return _columns[i].coord
+	return layout.pixel_to_hex(point)
+
+func _covers(i: int, point: Vector2) -> bool:
+	var column: HexColumn = _columns[i]
+	var local: Vector2 = point - layout.hex_to_pixel(column.coord)
+	var lift: float = column.surface * level
+	if Geometry2D.is_point_in_polygon(local + Vector2(0.0, lift), _corners):
+		return true
+	for f: int in _faces.size():
+		var low: float = _lows[i * _faces.size() + f]
+		if low >= column.surface:
+			continue
+		var a: Vector2 = _faces[f]["a"]
+		var b: Vector2 = _faces[f]["b"]
+		var down := Vector2(0.0, low * level)
+		var quad := PackedVector2Array([a - Vector2(0.0, lift), b - Vector2(0.0, lift), b - down, a - down])
+		if Geometry2D.is_point_in_polygon(local, quad):
+			return true
+	return false
+
+# Pixel-space bounding box of all tiles, padded: with columns, from the tallest top
+# down to the floor of the walls.
 func bounds() -> Rect2:
+	if not _columns.is_empty():
+		var box := Rect2()
+		var first := true
+		for i: int in _columns.size():
+			var column: HexColumn = _columns[i]
+			var centre: Vector2 = layout.hex_to_pixel(column.coord)
+			var low: float = column.surface
+			for f: int in _faces.size():
+				low = minf(low, _lows[i * _faces.size() + f])
+			var top := Rect2(centre + _box.position - Vector2(0.0, column.surface * level), _box.size)
+			var both: Rect2 = top.expand(centre + _box.end - Vector2(0.0, low * level))
+			box = both if first else box.merge(both)
+			first = false
+		return box.grow(layout.size.x * 0.5)
 	if _tiles.is_empty():
 		return Rect2()
 	var rect := Rect2()
@@ -35,5 +215,323 @@ func bounds() -> Rect2:
 	return rect.grow(maxf(layout.size.x, layout.size.y))
 
 func _draw() -> void:
+	if not _columns.is_empty():
+		if not _indices.is_empty() and _atlas != null:
+			RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _indices, _points, _colors, _uvs,
+				PackedInt32Array(), PackedFloat32Array(), _atlas.get_rid())
+		return
 	for coord: Vector2i in _tiles:
 		draw_colored_polygon(layout.corners(coord, seam), _tiles[coord])
+
+# --- The atlas ---
+
+static func _rgba8(image: Image) -> Image:
+	if image.get_format() == Image.FORMAT_RGBA8 and not image.has_mipmaps():
+		return image
+	var copy: Image = image.duplicate() as Image
+	if copy.is_compressed():
+		copy.decompress()
+	copy.clear_mipmaps()
+	copy.convert(Image.FORMAT_RGBA8)
+	return copy
+
+# Every image in one texture, in shelves, each with a clear gutter, and a white
+# square first; its mipmaps made once, so a board seen from afar stays smooth.
+func _bake() -> void:
+	var sizes: Array[Vector2i] = [Vector2i(WHITE, WHITE)]
+	var width: int = ATLAS_WIDTH
+	for image: Image in _images:
+		sizes.append(image.get_size())
+		width = maxi(width, image.get_width() + 2 * GUTTER)
+	var places: Array[Vector2i] = []
+	var x: int = 0
+	var y: int = 0
+	var shelf: int = 0
+	for size: Vector2i in sizes:
+		var cell: Vector2i = size + Vector2i(2 * GUTTER, 2 * GUTTER)
+		if x + cell.x > width:
+			x = 0
+			y += shelf
+			shelf = 0
+		places.append(Vector2i(x + GUTTER, y + GUTTER))
+		x += cell.x
+		shelf = maxi(shelf, cell.y)
+	var height: int = y + shelf
+	var sheet: Image = Image.create(width, height, false, Image.FORMAT_RGBA8)
+	sheet.fill_rect(Rect2i(places[0], sizes[0]), Color.WHITE)
+	for k: int in _images.size():
+		sheet.blit_rect(_images[k], Rect2i(Vector2i.ZERO, sizes[k + 1]), places[k + 1])
+	sheet.fix_alpha_edges()
+	sheet.generate_mipmaps()
+	_atlas = ImageTexture.create_from_image(sheet)
+	var whole := Vector2(width, height)
+	_white = (Vector2(places[0]) + Vector2(sizes[0]) * 0.5) / whole
+	_regions.clear()
+	for k: int in _images.size():
+		_regions.append(Rect2(Vector2(places[k + 1]) / whole, Vector2(sizes[k + 1]) / whole))
+
+# --- The mesh ---
+
+# The corners and the box of a hex from its centre, and the walls the camera sees:
+# those whose side faces the bottom of the screen, each with the neighbour behind
+# it and its light, left to right.
+func _read_shape() -> void:
+	var origin: Vector2 = layout.hex_to_pixel(Vector2i.ZERO)
+	_corners = PackedVector2Array()
+	for corner: Vector2 in layout.corners(Vector2i.ZERO):
+		_corners.append(corner - origin)
+	var lo: Vector2 = _corners[0]
+	var hi: Vector2 = _corners[0]
+	for corner: Vector2 in _corners:
+		lo = lo.min(corner)
+		hi = hi.max(corner)
+	_box = Rect2(lo, hi - lo)
+	var seen: Array[Dictionary] = []
+	for d: int in 6:
+		var dir: Vector2i = Hex.direction(d)
+		var toward: Vector2 = layout.hex_to_pixel(dir) - origin
+		if toward.normalized().y <= 0.01:
+			continue
+		var a: Vector2 = Vector2.ZERO
+		var b: Vector2 = Vector2.ZERO
+		var best: float = INF
+		for k: int in 6:
+			var p: Vector2 = _corners[k]
+			var q: Vector2 = _corners[(k + 1) % 6]
+			var miss: float = ((p + q) * 0.5).distance_to(toward * 0.5)
+			if miss < best:
+				best = miss
+				a = p
+				b = q
+		seen.append({ "dir": dir, "a": a, "b": b, "x": toward.x })
+	seen.sort_custom(func(one: Dictionary, two: Dictionary) -> bool: return float(one["x"]) < float(two["x"]))
+	_faces.clear()
+	for k: int in seen.size():
+		var face: Dictionary = seen[k]
+		face["light"] = light[mini(k, light.size() - 1)] if not light.is_empty() else 1.0
+		_faces.append(face)
+
+func _build() -> void:
+	var faces: int = _faces.size()
+	_points = PackedVector2Array()
+	_colors = PackedColorArray()
+	_uvs = PackedVector2Array()
+	_indices = PackedInt32Array()
+	_tint_at = PackedInt32Array()
+	_tint_at.resize(_columns.size())
+	_tint_at.fill(-1)
+	_overlay_at = PackedInt32Array()
+	_overlay_at.resize(_columns.size())
+	_overlay_at.fill(-1)
+	_bright = PackedFloat32Array()
+	_bright.resize(_columns.size())
+	_lows = PackedFloat32Array()
+	_lows.resize(_columns.size() * faces)
+	_behind = PackedInt32Array()
+	_behind.resize(_columns.size() * faces)
+	_low_level = floor_level
+	_high_level = floor_level
+	var keys: Array[Vector3] = []
+	for i: int in _columns.size():
+		var column: HexColumn = _columns[i]
+		var centre: Vector2 = layout.hex_to_pixel(column.coord)
+		keys.append(Vector3(centre.y, centre.x, float(i)))
+		_high_level = maxf(_high_level, column.surface)
+		_low_level = minf(_low_level, column.ground)
+		for f: int in faces:
+			_behind[i * faces + f] = int(_at.get(column.coord + (_faces[f]["dir"] as Vector2i), -1))
+	keys.sort()
+	var order := PackedInt32Array()
+	for key: Vector3 in keys:
+		order.append(int(key.z))
+	# 1. Under the liquids: the beds and their walls, and the drowned part of every
+	# wall that faces a liquid.
+	for i: int in order:
+		var column: HexColumn = _columns[i]
+		var centre: Vector2 = layout.hex_to_pixel(column.coord)
+		for f: int in faces:
+			var n: int = _behind[i * faces + f]
+			var other: HexColumn = _columns[n] if n >= 0 else null
+			if column.liquid:
+				var low: float = floor_level if other == null else (other.ground if other.liquid else NONE)
+				if low > NONE:
+					_wall(centre, _faces[f], low, column.ground, column.bands)
+			elif other != null and other.liquid:
+				_wall(centre, _faces[f], other.ground, minf(column.surface, other.surface), column.bands)
+		if column.liquid:
+			_hexagon(centre, column.ground, column.top)
+			_images_on(centre, column.ground, column.bed_tiles, column.bed_alphas, 1.0)
+	# 2. The liquids, one sheet, so that no two hexes stack their alpha.
+	for i: int in order:
+		var column: HexColumn = _columns[i]
+		if not column.liquid:
+			continue
+		var centre: Vector2 = layout.hex_to_pixel(column.coord)
+		for f: int in faces:
+			if _behind[i * faces + f] < 0:
+				_wall(centre, _faces[f], column.ground, column.surface, [[column.ground, column.surface, column.sheet_color]])
+		_sheet(centre, column)
+	# 3. Above the liquids, back to front: every solid column, and what floats.
+	for i: int in order:
+		var column: HexColumn = _columns[i]
+		var centre: Vector2 = layout.hex_to_pixel(column.coord)
+		for f: int in faces:
+			var n: int = _behind[i * faces + f]
+			if column.liquid:
+				_lows[i * faces + f] = floor_level if n < 0 else column.surface
+				continue
+			var low: float = floor_level if n < 0 else _columns[n].surface
+			_lows[i * faces + f] = low
+			_wall(centre, _faces[f], low, column.surface, column.bands)
+		var bright: float = 1.0 if column.liquid else 1.0 + lift_light * maxf(column.surface, 0.0)
+		_bright[i] = bright
+		if not column.liquid:
+			_hexagon(centre, column.surface, _brighter(column.top, bright))
+		_images_on(centre, column.surface, column.tiles, column.alphas, bright)
+		_overlay_at[i] = _points.size()
+		for _k: int in column.overlays:
+			_blank(centre, column.surface)
+		_tint_at[i] = _points.size()
+		_hexagon(centre, column.surface, Color(0.0, 0.0, 0.0, 0.0))
+		_strokes_on(centre, column)
+
+# One wall from `high` down to `low`: a band per layer, each in its colour under the
+# light of its side, and a seam at each level between.
+func _wall(centre: Vector2, face: Dictionary, low: float, high: float, bands: Array) -> void:
+	if high - low < 0.01:
+		return
+	var a: Vector2 = centre + (face["a"] as Vector2)
+	var b: Vector2 = centre + (face["b"] as Vector2)
+	var shade: float = float(face["light"])
+	var run_low: float = 0.0
+	var run_high: float = 0.0
+	var run_color := Color(0.0, 0.0, 0.0, 0.0)
+	var running := false
+	for band: Array in bands:
+		var lo: float = maxf(float(band[0]), low)
+		var hi: float = minf(float(band[1]), high)
+		if hi - lo < 0.001:
+			continue
+		var color: Color = band[2]
+		if running and color == run_color and absf(lo - run_high) < 0.001:
+			run_high = hi
+			continue
+		if running:
+			_band(a, b, run_low, run_high, _lit(run_color, shade))
+		running = true
+		run_low = lo
+		run_high = hi
+		run_color = color
+	if running:
+		_band(a, b, run_low, run_high, _lit(run_color, shade))
+	var at: int = 0
+	for k: int in range(int(ceilf(low + 0.0001)), int(floorf(high - 0.0001)) + 1):
+		while at < bands.size() and float(bands[at][1]) < float(k) - 0.0001:
+			at += 1
+		if at >= bands.size():
+			break
+		if float(bands[at][0]) >= float(k):
+			continue
+		var y: float = float(k) * level
+		_quad(a - Vector2(0.0, y), b - Vector2(0.0, y), b - Vector2(0.0, y - seam_width), a - Vector2(0.0, y - seam_width),
+			_lit(bands[at][2], shade * seam_shade))
+
+func _band(a: Vector2, b: Vector2, low: float, high: float, color: Color) -> void:
+	var up := Vector2(0.0, high * level)
+	var down := Vector2(0.0, low * level)
+	_quad(a - up, b - up, b - down, a - down, color)
+
+func _lit(color: Color, shade: float) -> Color:
+	return Color(color.r * shade, color.g * shade, color.b * shade, color.a)
+
+func _brighter(color: Color, by: float) -> Color:
+	return Color(minf(color.r * by, 1.0), minf(color.g * by, 1.0), minf(color.b * by, 1.0), color.a)
+
+func _quad(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, color: Color) -> void:
+	var at: int = _points.size()
+	_points.append_array([p0, p1, p2, p3])
+	_colors.append_array([color, color, color, color])
+	_uvs.append_array([_white, _white, _white, _white])
+	_indices.append_array([at, at + 1, at + 2, at, at + 2, at + 3])
+
+# A hex flat at a level, in one colour.
+func _hexagon(centre: Vector2, at: float, color: Color) -> void:
+	var first: int = _points.size()
+	var lift := Vector2(0.0, at * level)
+	for corner: Vector2 in _corners:
+		_points.append(centre + corner - lift)
+		_colors.append(color)
+		_uvs.append(_white)
+	for k: int in range(1, _corners.size() - 1):
+		_indices.append_array([first, first + k, first + k + 1])
+
+# Images on a top, each over the box of its hex.
+func _images_on(centre: Vector2, at: float, tiles: PackedInt32Array, alphas: PackedFloat32Array, bright: float) -> void:
+	var lift := Vector2(0.0, at * level)
+	var lo: Vector2 = centre + _box.position - lift
+	var hi: Vector2 = lo + _box.size
+	for k: int in tiles.size():
+		var tile: int = tiles[k]
+		if tile < 0 or tile >= _regions.size():
+			continue
+		var region: Rect2 = _regions[tile]
+		var color := Color(bright, bright, bright, alphas[k] if k < alphas.size() else 1.0)
+		var first: int = _points.size()
+		_points.append_array([lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)])
+		_uvs.append_array([region.position, Vector2(region.end.x, region.position.y), region.end,
+			Vector2(region.position.x, region.end.y)])
+		_colors.append_array([color, color, color, color])
+		_indices.append_array([first, first + 1, first + 2, first, first + 2, first + 3])
+
+# An empty place for an image on a top, which `set_overlay` fills.
+func _blank(centre: Vector2, at: float) -> void:
+	var lo: Vector2 = centre + _box.position - Vector2(0.0, at * level)
+	var hi: Vector2 = lo + _box.size
+	var none := Color(0.0, 0.0, 0.0, 0.0)
+	var first: int = _points.size()
+	_points.append_array([lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)])
+	_uvs.append_array([_white, _white, _white, _white])
+	_colors.append_array([none, none, none, none])
+	_indices.append_array([first, first + 1, first + 2, first, first + 2, first + 3])
+
+# The surface of a liquid: its image cut to the hex, so that its neighbours never
+# cover one another, in the alpha of its colour.
+func _sheet(centre: Vector2, column: HexColumn) -> void:
+	var tile: int = column.sheet
+	if tile < 0 or tile >= _regions.size():
+		_hexagon(centre, column.surface, column.sheet_color)
+		return
+	var region: Rect2 = _regions[tile]
+	var color := Color(1.0, 1.0, 1.0, column.sheet_color.a)
+	var first: int = _points.size()
+	var lift := Vector2(0.0, column.surface * level)
+	for corner: Vector2 in _corners:
+		_points.append(centre + corner - lift)
+		_uvs.append(region.position + (corner - _box.position) / _box.size * region.size)
+		_colors.append(color)
+	for k: int in range(1, _corners.size() - 1):
+		_indices.append_array([first, first + k, first + k + 1])
+
+# The lines on a top, each a thin quad; one that drops runs down a wall, from the
+# top to the level it falls to.
+func _strokes_on(centre: Vector2, column: HexColumn) -> void:
+	var lift := Vector2(0.0, column.surface * level)
+	for stroke: Array in column.strokes:
+		var from: Vector2 = centre + (stroke[0] as Vector2) - lift
+		var to: Vector2 = centre + (stroke[1] as Vector2) - lift + Vector2(0.0, float(stroke[4]) * level)
+		if from.is_equal_approx(to):
+			continue
+		var side: Vector2 = (to - from).normalized().orthogonal() * float(stroke[3]) * 0.5
+		_quad(from - side, to - side, to + side, from + side, stroke[2])
+
+# The colours of `set_tiles` over the tops, by `tint`, in the points kept for them.
+func _apply_tints() -> void:
+	var cover: float = clampf(tint, 0.0, 1.0)
+	for i: int in _columns.size():
+		var first: int = _tint_at[i] if i < _tint_at.size() else -1
+		if first < 0:
+			continue
+		var color: Color = _tiles.get(_columns[i].coord, Color(0.0, 0.0, 0.0, 0.0))
+		color.a *= cover
+		for k: int in _corners.size():
+			_colors[first + k] = color

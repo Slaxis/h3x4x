@@ -33,6 +33,9 @@ func _param(ctx: Dictionary, key: String, fallback: Variant = null) -> Variant:
 		return cfg[key]
 	var schema: Dictionary = _schema()
 	if schema.has(key):
+		var template: Dictionary = ctx.get("template", {})
+		if template.has(key):
+			return template[key]
 		var entry: Dictionary = schema[key]
 		if entry.has("default"):
 			return entry["default"]

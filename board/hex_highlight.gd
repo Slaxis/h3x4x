@@ -1,10 +1,12 @@
 # HexHighlight — draws the hovered and selected hex outlines on top of a
 # HexBoard. A cheap separate canvas, so changing the selection does not
-# force the whole board to redraw. Generic H3X4X.
+# force the whole board to redraw. Given the `board`, an outline sits on the
+# top of the hex's column (J170). Generic H3X4X.
 class_name HexHighlight
 extends Node2D
 
 var layout: HexLayout = HexLayout.new()
+var board: HexBoard = null   # the columns whose tops the outlines sit on; none, the ground
 var hover_color: Color = Color(1.0, 1.0, 1.0, 0.22)
 var select_color: Color = Color(1.0, 0.95, 0.6, 0.95)
 
@@ -35,6 +37,9 @@ func _draw() -> void:
 
 func _outline(coord: Vector2i, color: Color, width: float) -> void:
 	var pts: PackedVector2Array = layout.corners(coord)
-	var ring: PackedVector2Array = pts.duplicate()
-	ring.append(pts[0])
+	var lift := Vector2(0.0, board.lift_of(coord) if board != null else 0.0)
+	var ring := PackedVector2Array()
+	for corner: Vector2 in pts:
+		ring.append(corner - lift)
+	ring.append(ring[0])
 	draw_polyline(ring, color, width, true)

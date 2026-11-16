@@ -24,14 +24,17 @@ extends RefCounted
 func _config(ctx: Dictionary) -> Dictionary:
 	return ctx.get("step_config", {})
 
-# Reads a param from the step's config, then from the `PARAMS` default, then
-# `fallback`.
+# Reads a param from the step's config, then from the top of the template when
+# the step declares it (J155), then from the `PARAMS` default, then `fallback`.
 func _param(ctx: Dictionary, key: String, fallback: Variant = null) -> Variant:
 	var cfg: Dictionary = _config(ctx)
 	if cfg.has(key):
 		return cfg[key]
 	var schema: Dictionary = _schema()
 	if schema.has(key):
+		var template: Dictionary = ctx.get("template", {})
+		if template.has(key):
+			return template[key]
 		var entry: Dictionary = schema[key]
 		if entry.has("default"):
 			return entry["default"]

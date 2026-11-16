@@ -12,6 +12,11 @@
 #     "attempts": int, optional: how many maps it may draw,
 #   }
 #
+# A key at the top of the template that a step or a check declares in its PARAMS
+# is a default for it, under the entry's own: the knobs an arena shares with its
+# heirs live there, since a list of steps joins its ancestor's and can't be
+# changed by a heir (J155).
+#
 # A region is a disk in fractions of the map, so a template draws the same
 # shape at any size: `at` is its centre, as shares of the width and the height,
 # and `radius` a share of the shorter side. The steps read the cells of each
@@ -64,7 +69,7 @@ static func generate(
 	for attempt: int in max_attempts:
 		var rng := RandomNumberGenerator.new()
 		rng.seed = attempt_seed(seed_base, attempt)
-		var ctx: Dictionary = { "regions": regions }
+		var ctx: Dictionary = { "regions": regions, "template": template }
 		hexmap = _new_hexmap(width, height)
 		for id: String in regions:
 			var cells: Array[Vector2i] = []
