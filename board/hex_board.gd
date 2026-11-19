@@ -14,7 +14,9 @@
 # one translucent sheet, then all that stands above them. `set_tiles` then tints the
 # top of each column by `tint` without building it again, as `set_overlay` changes
 # the images a column keeps a place for; `pick` finds the column under a point, the
-# front ones first, and `top_of` says where a column's top is.
+# front ones first, and `top_of` says where a column's top is. `set_veils` lays a colour,
+# with its alpha, over the top and the walls seen of each column named, to darken or hide
+# them, in the same way, and knows no rule of any game.
 class_name HexBoard
 extends Node2D
 
@@ -49,6 +51,8 @@ var _points := PackedVector2Array()
 var _colors := PackedColorArray()
 var _uvs := PackedVector2Array()
 var _indices := PackedInt32Array()
+var _veils: Dictionary = {}  # Vector2i -> Color
+var _veil_at := PackedInt32Array()         # the first point of each column's veil: its top, then its walls seen
 var _tint_at := PackedInt32Array()         # the first point of each column's tint
 var _overlay_at := PackedInt32Array()      # the first point of each column's overlays
 var _bright := PackedFloat32Array()        # the light of each column's top
@@ -63,6 +67,14 @@ func set_tiles(tiles: Dictionary) -> void:
 	_tiles = tiles
 	if not _columns.is_empty():
 		_apply_tints()
+	queue_redraw()
+
+## Veils the columns: a coordinate -> Color map, the colour laid over the top and the walls
+## seen of that column, its alpha how much it hides. A column not named is clear.
+func set_veils(veils: Dictionary) -> void:
+	_veils = veils
+	if not _columns.is_empty():
+		_apply_veils()
 	queue_redraw()
 
 func tile_count() -> int:
@@ -101,6 +113,7 @@ func set_columns(columns: Array[HexColumn]) -> void:
 	_read_shape()
 	_build()
 	_apply_tints()
+	_apply_veils()
 	queue_redraw()
 
 # Puts an image, by its id, in one of the places a column keeps over its images,
@@ -323,6 +336,9 @@ func _build() -> void:
 	_overlay_at = PackedInt32Array()
 	_overlay_at.resize(_columns.size())
 	_overlay_at.fill(-1)
+	_veil_at = PackedInt32Array()
+	_veil_at.resize(_columns.size())
+	_veil_at.fill(-1)
 	_bright = PackedFloat32Array()
 	_bright.resize(_columns.size())
 	_lows = PackedFloat32Array()
@@ -394,6 +410,11 @@ func _build() -> void:
 		_tint_at[i] = _points.size()
 		_hexagon(centre, column.surface, Color(0.0, 0.0, 0.0, 0.0))
 		_strokes_on(centre, column)
+		_veil_at[i] = _points.size()
+		var clear := Color(0.0, 0.0, 0.0, 0.0)
+		_hexagon(centre, column.surface, clear)
+		for f: int in faces:
+			_band(centre + (_faces[f]["a"] as Vector2), centre + (_faces[f]["b"] as Vector2), _lows[i * faces + f], column.surface, clear)
 
 # One wall from `high` down to `low`: a band per layer, each in its colour under the
 # light of its side, and a seam at each level between.
@@ -523,6 +544,17 @@ func _strokes_on(centre: Vector2, column: HexColumn) -> void:
 			continue
 		var side: Vector2 = (to - from).normalized().orthogonal() * float(stroke[3]) * 0.5
 		_quad(from - side, to - side, to + side, from + side, stroke[2])
+
+# The colours of `set_veils` over the tops and the walls, in the points kept for them.
+func _apply_veils() -> void:
+	var points: int = _corners.size() + 4 * _faces.size()
+	for i: int in _columns.size():
+		var first: int = _veil_at[i] if i < _veil_at.size() else -1
+		if first < 0:
+			continue
+		var color: Color = _veils.get(_columns[i].coord, Color(0.0, 0.0, 0.0, 0.0))
+		for k: int in points:
+			_colors[first + k] = color
 
 # The colours of `set_tiles` over the tops, by `tint`, in the points kept for them.
 func _apply_tints() -> void:
