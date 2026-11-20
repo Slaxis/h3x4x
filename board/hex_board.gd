@@ -6,7 +6,8 @@
 # single uniform region, and the grid only shows where the colour changes.
 #
 # Columns: `add_image` puts an image in the atlas of the board and gives its id, and
-# `set_columns` takes a HexColumn per hex. A level of height lifts a hex by `level`
+# `set_columns` takes a HexColumn per hex; a column's `top_tile` lays an image on its top, cut to
+# the hex, in place of its colour. A level of height lifts a hex by `level`
 # pixels up the screen and nothing else moves, so the walls the camera sees are the
 # ones that face the bottom of the screen, each with its `light`, left to right. The
 # whole board is one list of triangles over one texture, built once and drawn in a
@@ -17,6 +18,13 @@
 # front ones first, and `top_of` says where a column's top is. `set_veils` lays a colour,
 # with its alpha, over the top and the walls seen of each column named, to darken or hide
 # them, in the same way, and knows no rule of any game.
+#
+# What stands on a top, a column's `decor`, as trees and rocks, is drawn in the same list,
+# each image with its foot on the top, right after its column and back to front by its feet:
+# so a tree covers what lies behind it, the columns in front of it cover its foot, and one
+# draw call paints a forest of the same few images, as a MultiMesh would, with the relief
+# and the veils in the right order (J296). A veil that hides a column whole hides what
+# stands on it; a lighter one darkens it as much as it darkens the top.
 class_name HexBoard
 extends Node2D
 
@@ -24,6 +32,7 @@ const ATLAS_WIDTH: int = 2048
 const GUTTER: int = 8          # clear pixels around each image of the atlas, so its mipmaps stay apart
 const WHITE: int = 8           # the white square of the atlas, which the plain triangles read
 const NONE: float = -1.0e9
+const HIDES: float = 0.99      # the alpha from which a veil hides a column whole, and what stands on it
 
 var layout: HexLayout = HexLayout.new()
 var seam: float = 1.0   # outward inflation (px) so same-color tiles fuse
@@ -55,6 +64,7 @@ var _veils: Dictionary = {}  # Vector2i -> Color
 var _veil_at := PackedInt32Array()         # the first point of each column's veil: its top, then its walls seen
 var _tint_at := PackedInt32Array()         # the first point of each column's tint
 var _overlay_at := PackedInt32Array()      # the first point of each column's overlays
+var _decor_at := PackedInt32Array()        # the first point of each column's decorations
 var _bright := PackedFloat32Array()        # the light of each column's top
 var _lows := PackedFloat32Array()          # each wall seen of each column: the level it goes down to
 var _low_level: float = 0.0
@@ -142,6 +152,14 @@ func set_overlay(coord: Vector2i, place: int, tile: int, alpha: float = 1.0) -> 
 # How many points the columns are drawn with, for whoever measures the board.
 func point_count() -> int:
 	return _points.size()
+
+## The colour the decoration `k` of a column is drawn in now, back to front: its shade in the
+## light of the top, under the column's veil; clear when the veil hides it or there is none.
+func decor_color(coord: Vector2i, k: int) -> Color:
+	var i: int = int(_at.get(coord, -1))
+	if i < 0 or i >= _decor_at.size() or _decor_at[i] < 0 or k < 0 or k >= _columns[i].decor.size():
+		return Color(0.0, 0.0, 0.0, 0.0)
+	return _colors[_decor_at[i] + 4 * k]
 
 # The pixels a column's top stands above its hex on the ground plane.
 func lift_of(coord: Vector2i) -> float:
@@ -339,6 +357,9 @@ func _build() -> void:
 	_veil_at = PackedInt32Array()
 	_veil_at.resize(_columns.size())
 	_veil_at.fill(-1)
+	_decor_at = PackedInt32Array()
+	_decor_at.resize(_columns.size())
+	_decor_at.fill(-1)
 	_bright = PackedFloat32Array()
 	_bright.resize(_columns.size())
 	_lows = PackedFloat32Array()
@@ -357,6 +378,8 @@ func _build() -> void:
 		for f: int in faces:
 			_behind[i * faces + f] = int(_at.get(column.coord + (_faces[f]["dir"] as Vector2i), -1))
 	keys.sort()
+	for column: HexColumn in _columns:
+		column.decor.sort_custom(_behind_first)
 	var order := PackedInt32Array()
 	for key: Vector3 in keys:
 		order.append(int(key.z))
@@ -402,7 +425,10 @@ func _build() -> void:
 		var bright: float = 1.0 if column.liquid else 1.0 + lift_light * maxf(column.surface, 0.0)
 		_bright[i] = bright
 		if not column.liquid:
-			_hexagon(centre, column.surface, _brighter(column.top, bright))
+			if column.top_tile >= 0 and column.top_tile < _regions.size():
+				_cut(centre, column.surface, column.top_tile, Color(bright, bright, bright, 1.0))
+			else:
+				_hexagon(centre, column.surface, _brighter(column.top, bright))
 		_images_on(centre, column.surface, column.tiles, column.alphas, bright)
 		_overlay_at[i] = _points.size()
 		for _k: int in column.overlays:
@@ -415,6 +441,15 @@ func _build() -> void:
 		_hexagon(centre, column.surface, clear)
 		for f: int in faces:
 			_band(centre + (_faces[f]["a"] as Vector2), centre + (_faces[f]["b"] as Vector2), _lows[i * faces + f], column.surface, clear)
+		_decor_at[i] = _points.size()
+		for entry: Array in column.decor:
+			_decoration(centre, column.surface, entry, bright)
+
+# Two decorations of a top, the one whose foot is further back first.
+static func _behind_first(one: Array, two: Array) -> bool:
+	var a: Vector2 = one[1]
+	var b: Vector2 = two[1]
+	return a.y < b.y or (a.y == b.y and a.x < b.x)
 
 # One wall from `high` down to `low`: a band per layer, each in its colour under the
 # light of its side, and a seam at each level between.
@@ -515,6 +550,43 @@ func _blank(centre: Vector2, at: float) -> void:
 	_colors.append_array([none, none, none, none])
 	_indices.append_array([first, first + 1, first + 2, first, first + 2, first + 3])
 
+# An image of the atlas laid on a hex at `at`, cut to its corners, in `color`.
+func _cut(centre: Vector2, at: float, tile: int, color: Color) -> void:
+	var region: Rect2 = _regions[tile]
+	var first: int = _points.size()
+	var lift := Vector2(0.0, at * level)
+	for corner: Vector2 in _corners:
+		_points.append(centre + corner - lift)
+		_uvs.append(region.position + (corner - _box.position) / _box.size * region.size)
+		_colors.append(color)
+	for k: int in range(1, _corners.size() - 1):
+		_indices.append_array([first, first + k, first + k + 1])
+
+# A decoration standing on a top at `at`: its image, its anchor on its foot, mirrored when its
+# size is, in the light of the top by its shade. Always four points, clear for an image the
+# board does not have, so the veils find each decoration in its place.
+func _decoration(centre: Vector2, at: float, entry: Array, bright: float) -> void:
+	var tile: int = int(entry[0])
+	var size: Vector2 = entry[2]
+	var anchor: Vector2 = entry[3]
+	var width: float = absf(size.x)
+	var foot: Vector2 = centre + (entry[1] as Vector2) - Vector2(0.0, at * level)
+	var left: float = anchor.x if size.x >= 0.0 else 1.0 - anchor.x
+	var lo := Vector2(foot.x - left * width, foot.y - anchor.y * size.y)
+	var hi: Vector2 = lo + Vector2(width, size.y)
+	var known: bool = tile >= 0 and tile < _regions.size()
+	var region: Rect2 = _regions[tile] if known else Rect2(_white, Vector2.ZERO)
+	var u0: float = region.position.x if size.x >= 0.0 else region.end.x
+	var u1: float = region.end.x if size.x >= 0.0 else region.position.x
+	var shade: float = float(entry[4]) * bright
+	var color := Color(shade, shade, shade, 1.0) if known else Color(0.0, 0.0, 0.0, 0.0)
+	var first: int = _points.size()
+	_points.append_array([lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)])
+	_uvs.append_array([Vector2(u0, region.position.y), Vector2(u1, region.position.y), Vector2(u1, region.end.y),
+		Vector2(u0, region.end.y)])
+	_colors.append_array([color, color, color, color])
+	_indices.append_array([first, first + 1, first + 2, first, first + 2, first + 3])
+
 # The surface of a liquid: its image cut to the hex, so that its neighbours never
 # cover one another, in the alpha of its colour.
 func _sheet(centre: Vector2, column: HexColumn) -> void:
@@ -555,6 +627,23 @@ func _apply_veils() -> void:
 		var color: Color = _veils.get(_columns[i].coord, Color(0.0, 0.0, 0.0, 0.0))
 		for k: int in points:
 			_colors[first + k] = color
+		_veil_decor(i, color)
+
+# The decorations of a column under its veil: hidden with it when it hides the column whole,
+# else their colours taken toward the veil's by its alpha, as the veil takes the top's.
+func _veil_decor(i: int, veil: Color) -> void:
+	var first: int = _decor_at[i] if i < _decor_at.size() else -1
+	if first < 0:
+		return
+	var decor: Array = _columns[i].decor
+	for k: int in decor.size():
+		var color := Color(0.0, 0.0, 0.0, 0.0)
+		var tile: int = int(decor[k][0])
+		if veil.a < HIDES and tile >= 0 and tile < _regions.size():
+			var shade: float = float(decor[k][4]) * _bright[i]
+			color = Color(lerpf(shade, veil.r, veil.a), lerpf(shade, veil.g, veil.a), lerpf(shade, veil.b, veil.a), 1.0)
+		for p: int in 4:
+			_colors[first + 4 * k + p] = color
 
 # The colours of `set_tiles` over the tops, by `tint`, in the points kept for them.
 func _apply_tints() -> void:
