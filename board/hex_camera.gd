@@ -13,12 +13,17 @@ extends Camera2D
 ## Whether the zoom goes by whole steps: 1, 2, 3… and 1/2, 1/3, 1/4…
 @export var whole_steps: bool = true
 
+## Where its middle may go: `pan` keeps it in this rectangle, none when it has no area (J333).
+var bounds: Rect2 = Rect2()
+
 ## Sent when `zoom_by` or `fit` changes the zoom, for whoever draws by it (J259).
 signal zoomed
 
 ## Moves it `direction` (each axis -1 to 1) for `delta` seconds, the same on screen at any zoom.
 func pan(direction: Vector2, delta: float) -> void:
 	position += direction * pan_speed * delta / maxf(zoom.x, 0.01)
+	if bounds.has_area():
+		position = position.clamp(bounds.position, bounds.end)
 
 ## Zooms by `factor` (above 1 closer), kept between `zoom_min` and `zoom_max`; by whole steps, to
 ## the next step on the side of `factor`, and not at all past the bounds.
