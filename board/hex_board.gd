@@ -25,6 +25,9 @@
 # draw call paints a forest of the same few images, as a MultiMesh would, with the relief
 # and the veils in the right order (J296). A veil that hides a column whole hides what
 # stands on it; a lighter one darkens it as much as it darkens the top.
+#
+# Pixel art keeps its pixels square and whole: `pixel_times` says how many times an image is
+# drawn, a whole number, for whoever stands images on a board (J263).
 class_name HexBoard
 extends Node2D
 
@@ -160,6 +163,12 @@ func decor_color(coord: Vector2i, k: int) -> Color:
 	if i < 0 or i >= _decor_at.size() or _decor_at[i] < 0 or k < 0 or k >= _columns[i].decor.size():
 		return Color(0.0, 0.0, 0.0, 0.0)
 	return _colors[_decor_at[i] + 4 * k]
+
+## How many times an image `native` pixels tall is drawn to stand about `wanted` pixels tall in
+## pixel art: the most whole times that fit in it, and once when not even one does, so each of
+## its pixels stays a whole square of the board (J263).
+static func pixel_times(wanted: float, native: float) -> int:
+	return maxi(1, floori(wanted / maxf(native, 1.0) + 0.0001))
 
 # The pixels a column's top stands above its hex on the ground plane.
 func lift_of(coord: Vector2i) -> float:
