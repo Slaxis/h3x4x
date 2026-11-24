@@ -27,7 +27,10 @@
 # stands on it; a lighter one darkens it as much as it darkens the top.
 #
 # Pixel art keeps its pixels square and whole: `pixel_times` says how many times an image is
-# drawn, a whole number, for whoever stands images on a board (J263).
+# drawn, a whole number, for whoever stands images on a board (J263). The board reads its atlas
+# nearest, crisp up close and smooth from afar by its mipmaps; each decoration stands on whole
+# pixels; and a floor, `add_floor`, is laid on the tops at its own size, repeated and aligned to
+# the pixels of the board, so the hexes of one ground join with no seam (J258).
 class_name HexBoard
 extends Node2D
 
@@ -44,7 +47,7 @@ var level: float = 8.0                     # the pixels a level of height lifts 
 var floor_level: float = -4.0              # the bottom of the columns at the edge of the board, in levels
 var light: PackedFloat32Array = PackedFloat32Array([0.86, 0.70, 0.56])   # the walls seen, left to right
 var seam_shade: float = 0.78               # the line between two levels of a wall, against its band
-var seam_width: float = 0.6                # its width, in pixels
+var seam_width: float = 1.0                # its width, in pixels: a whole one, for pixel art
 var lift_light: float = 0.0                # how much brighter a top draws for each level above 0
 var tint: float = 0.0                      # how much the colours of `set_tiles` cover the tops of the columns
 
@@ -52,7 +55,8 @@ var _tiles: Dictionary = {}  # Vector2i -> Color
 var _columns: Array[HexColumn] = []
 var _at: Dictionary = {}                   # Vector2i -> its index in _columns
 var _images: Array[Image] = []
-var _regions: Array[Rect2] = []            # the place of each image in the atlas, in UV
+var _regions: Array[Rect2] = []            # the place of each image in the atlas, in UV, then of each floor's phases
+var _floors: Dictionary = {}               # a floor's image id -> { phase: Vector2i -> its index in _regions }
 var _atlas: ImageTexture = null
 var _white: Vector2 = Vector2.ZERO         # the UV of the middle of the white square
 var _corners: PackedVector2Array = PackedVector2Array()   # the corners of a hex, from its centre
@@ -74,7 +78,7 @@ var _low_level: float = 0.0
 var _high_level: float = 0.0
 
 func _init() -> void:
-	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 
 func set_tiles(tiles: Dictionary) -> void:
 	_tiles = tiles
@@ -101,6 +105,15 @@ func add_image(image: Image) -> int:
 	_atlas = null
 	return _images.size() - 1
 
+## Puts an image of the ground in the atlas, to be laid on the tops at its own size, repeated and
+## aligned to the pixels of the board, so the hexes of one ground join with no seam and each of
+## its pixels is a pixel of the board (J258); its id, which a column's `top_tile`, `sheet` and
+## `tiles` take as any other image's.
+func add_floor(image: Image) -> int:
+	var id: int = add_image(image)
+	_floors[id] = {}
+	return id
+
 func image_count() -> int:
 	return _images.size()
 
@@ -121,9 +134,9 @@ func set_columns(columns: Array[HexColumn]) -> void:
 	_at.clear()
 	for i: int in columns.size():
 		_at[columns[i].coord] = i
-	if _atlas == null:
-		_bake()
 	_read_shape()
+	if _atlas == null or _floors_missing():
+		_bake()
 	_build()
 	_apply_tints()
 	_apply_veils()
@@ -276,11 +289,14 @@ static func _rgba8(image: Image) -> Image:
 	return copy
 
 # Every image in one texture, in shelves, each with a clear gutter, and a white
-# square first; its mipmaps made once, so a board seen from afar stays smooth.
+# square first, then each floor in each phase the columns lay it in; its mipmaps made
+# once, so a board seen from afar stays smooth.
 func _bake() -> void:
+	var all: Array[Image] = _images.duplicate()
+	all.append_array(_floor_phases())
 	var sizes: Array[Vector2i] = [Vector2i(WHITE, WHITE)]
 	var width: int = ATLAS_WIDTH
-	for image: Image in _images:
+	for image: Image in all:
 		sizes.append(image.get_size())
 		width = maxi(width, image.get_width() + 2 * GUTTER)
 	var places: Array[Vector2i] = []
@@ -299,16 +315,77 @@ func _bake() -> void:
 	var height: int = y + shelf
 	var sheet: Image = Image.create(width, height, false, Image.FORMAT_RGBA8)
 	sheet.fill_rect(Rect2i(places[0], sizes[0]), Color.WHITE)
-	for k: int in _images.size():
-		sheet.blit_rect(_images[k], Rect2i(Vector2i.ZERO, sizes[k + 1]), places[k + 1])
+	for k: int in all.size():
+		sheet.blit_rect(all[k], Rect2i(Vector2i.ZERO, sizes[k + 1]), places[k + 1])
 	sheet.fix_alpha_edges()
 	sheet.generate_mipmaps()
 	_atlas = ImageTexture.create_from_image(sheet)
 	var whole := Vector2(width, height)
 	_white = (Vector2(places[0]) + Vector2(sizes[0]) * 0.5) / whole
 	_regions.clear()
-	for k: int in _images.size():
+	for k: int in all.size():
 		_regions.append(Rect2(Vector2(places[k + 1]) / whole, Vector2(sizes[k + 1]) / whole))
+
+# --- The floors ---
+
+# Each floor as the columns lay it: one image of the box of a hex for each phase of its pattern
+# a column's box begins at, its place in `_regions` kept by the floor.
+func _floor_phases() -> Array[Image]:
+	var out: Array[Image] = []
+	var box := Vector2i(ceili(_box.size.x - 0.001), ceili(_box.size.y - 0.001))
+	for id: Variant in _floors:
+		_floors[id] = {}
+	for column: HexColumn in _columns:
+		for tile: int in _floors_of(column):
+			var phase: Vector2i = _phase(column.coord, _images[tile].get_size())
+			var kept: Dictionary = _floors[tile]
+			if not kept.has(phase):
+				kept[phase] = _images.size() + out.size()
+				out.append(_repeat(_images[tile], phase, box))
+	return out
+
+# Whether a column lays a floor in a phase the atlas does not have yet.
+func _floors_missing() -> bool:
+	for column: HexColumn in _columns:
+		for tile: int in _floors_of(column):
+			if not (_floors[tile] as Dictionary).has(_phase(column.coord, _images[tile].get_size())):
+				return true
+	return false
+
+# The floors a column lays: on its top, under and over its liquid.
+func _floors_of(column: HexColumn) -> Array[int]:
+	var out: Array[int] = []
+	for tile: int in [column.top_tile, column.sheet] + Array(column.tiles) + Array(column.bed_tiles):
+		if _floors.has(tile) and not out.has(tile):
+			out.append(tile)
+	return out
+
+# Where in the pattern of a floor `size` pixels big the box of a hex begins, on the ground plane.
+func _phase(coord: Vector2i, size: Vector2i) -> Vector2i:
+	var at: Vector2 = (layout.hex_to_pixel(coord) + _box.position).round()
+	return Vector2i(posmod(int(at.x), maxi(size.x, 1)), posmod(int(at.y), maxi(size.y, 1)))
+
+# A floor repeated over a box, from its phase.
+static func _repeat(image: Image, phase: Vector2i, box: Vector2i) -> Image:
+	var out: Image = Image.create(box.x, box.y, false, Image.FORMAT_RGBA8)
+	var size: Vector2i = image.get_size()
+	var y: int = -phase.y
+	while y < box.y:
+		var x: int = -phase.x
+		while x < box.x:
+			out.blit_rect(image, Rect2i(Vector2i.ZERO, size), Vector2i(x, y))
+			x += size.x
+		y += size.y
+	return out
+
+# The place in the atlas of an image as a column lays it: a floor's in the column's phase.
+func _region_of(tile: int, coord: Vector2i) -> Rect2:
+	var kept: Dictionary = _floors.get(tile, {})
+	if not kept.is_empty():
+		var phase: Vector2i = _phase(coord, _images[tile].get_size())
+		if kept.has(phase):
+			return _regions[int(kept[phase])]
+	return _regions[tile]
 
 # --- The mesh ---
 
@@ -408,7 +485,7 @@ func _build() -> void:
 				_wall(centre, _faces[f], other.ground, minf(column.surface, other.surface), column.bands)
 		if column.liquid:
 			_hexagon(centre, column.ground, column.top)
-			_images_on(centre, column.ground, column.bed_tiles, column.bed_alphas, 1.0)
+			_images_on(centre, column.ground, column.bed_tiles, column.bed_alphas, 1.0, column.coord)
 	# 2. The liquids, one sheet, so that no two hexes stack their alpha.
 	for i: int in order:
 		var column: HexColumn = _columns[i]
@@ -435,10 +512,10 @@ func _build() -> void:
 		_bright[i] = bright
 		if not column.liquid:
 			if column.top_tile >= 0 and column.top_tile < _regions.size():
-				_cut(centre, column.surface, column.top_tile, Color(bright, bright, bright, 1.0))
+				_cut(centre, column.surface, _region_of(column.top_tile, column.coord), Color(bright, bright, bright, 1.0))
 			else:
 				_hexagon(centre, column.surface, _brighter(column.top, bright))
-		_images_on(centre, column.surface, column.tiles, column.alphas, bright)
+		_images_on(centre, column.surface, column.tiles, column.alphas, bright, column.coord)
 		_overlay_at[i] = _points.size()
 		for _k: int in column.overlays:
 			_blank(centre, column.surface)
@@ -530,17 +607,20 @@ func _hexagon(centre: Vector2, at: float, color: Color) -> void:
 	for k: int in range(1, _corners.size() - 1):
 		_indices.append_array([first, first + k, first + k + 1])
 
-# Images on a top, each over the box of its hex.
-func _images_on(centre: Vector2, at: float, tiles: PackedInt32Array, alphas: PackedFloat32Array, bright: float) -> void:
+# Images on a top, each over the box of its hex; a floor cut to the hex, in its phase.
+func _images_on(centre: Vector2, at: float, tiles: PackedInt32Array, alphas: PackedFloat32Array, bright: float, coord: Vector2i) -> void:
 	var lift := Vector2(0.0, at * level)
 	var lo: Vector2 = centre + _box.position - lift
 	var hi: Vector2 = lo + _box.size
 	for k: int in tiles.size():
 		var tile: int = tiles[k]
-		if tile < 0 or tile >= _regions.size():
+		if tile < 0 or tile >= _images.size():
 			continue
 		var region: Rect2 = _regions[tile]
 		var color := Color(bright, bright, bright, alphas[k] if k < alphas.size() else 1.0)
+		if _floors.has(tile):
+			_cut(centre, at, _region_of(tile, coord), color)
+			continue
 		var first: int = _points.size()
 		_points.append_array([lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)])
 		_uvs.append_array([region.position, Vector2(region.end.x, region.position.y), region.end,
@@ -559,9 +639,8 @@ func _blank(centre: Vector2, at: float) -> void:
 	_colors.append_array([none, none, none, none])
 	_indices.append_array([first, first + 1, first + 2, first, first + 2, first + 3])
 
-# An image of the atlas laid on a hex at `at`, cut to its corners, in `color`.
-func _cut(centre: Vector2, at: float, tile: int, color: Color) -> void:
-	var region: Rect2 = _regions[tile]
+# An image of the atlas, its place `region`, laid on a hex at `at`, cut to its corners, in `color`.
+func _cut(centre: Vector2, at: float, region: Rect2, color: Color) -> void:
 	var first: int = _points.size()
 	var lift := Vector2(0.0, at * level)
 	for corner: Vector2 in _corners:
@@ -581,7 +660,7 @@ func _decoration(centre: Vector2, at: float, entry: Array, bright: float) -> voi
 	var width: float = absf(size.x)
 	var foot: Vector2 = centre + (entry[1] as Vector2) - Vector2(0.0, at * level)
 	var left: float = anchor.x if size.x >= 0.0 else 1.0 - anchor.x
-	var lo := Vector2(foot.x - left * width, foot.y - anchor.y * size.y)
+	var lo := Vector2(foot.x - left * width, foot.y - anchor.y * size.y).round()
 	var hi: Vector2 = lo + Vector2(width, size.y)
 	var known: bool = tile >= 0 and tile < _regions.size()
 	var region: Rect2 = _regions[tile] if known else Rect2(_white, Vector2.ZERO)
@@ -600,10 +679,10 @@ func _decoration(centre: Vector2, at: float, entry: Array, bright: float) -> voi
 # cover one another, in the alpha of its colour.
 func _sheet(centre: Vector2, column: HexColumn) -> void:
 	var tile: int = column.sheet
-	if tile < 0 or tile >= _regions.size():
+	if tile < 0 or tile >= _images.size():
 		_hexagon(centre, column.surface, column.sheet_color)
 		return
-	var region: Rect2 = _regions[tile]
+	var region: Rect2 = _region_of(tile, column.coord)
 	var color := Color(1.0, 1.0, 1.0, column.sheet_color.a)
 	var first: int = _points.size()
 	var lift := Vector2(0.0, column.surface * level)
