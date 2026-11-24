@@ -13,6 +13,9 @@ extends Camera2D
 ## Whether the zoom goes by whole steps: 1, 2, 3… and 1/2, 1/3, 1/4…
 @export var whole_steps: bool = true
 
+## Sent when `zoom_by` or `fit` changes the zoom, for whoever draws by it (J259).
+signal zoomed
+
 ## Moves it `direction` (each axis -1 to 1) for `delta` seconds, the same on screen at any zoom.
 func pan(direction: Vector2, delta: float) -> void:
 	position += direction * pan_speed * delta / maxf(zoom.x, 0.01)
@@ -26,7 +29,7 @@ func zoom_by(factor: float) -> void:
 		z = zoom_at(floori(at + 0.0001) + 1 if factor > 1.0 else ceili(at - 0.0001) - 1)
 		if z > zoom_max + 0.0001 or z < zoom_min - 0.0001:
 			return
-	zoom = Vector2(z, z)
+	_set_zoom(z)
 
 ## Where a zoom is on the ladder of whole steps: 0 at 1, 1 at 2, -1 at 1/2, -2 at 1/3, and
 ## between them for a zoom off the ladder.
@@ -47,4 +50,11 @@ func fit(rect: Rect2, viewport: Vector2) -> void:
 			z = zoom_at(floori(step_index(z) + 0.0001))
 			if z < zoom_min - 0.0001:
 				z = zoom_at(ceili(step_index(zoom_min) - 0.0001))
-		zoom = Vector2(z, z)
+		_set_zoom(z)
+
+# The zoom set to `z`, and `zoomed` sent when it changed.
+func _set_zoom(z: float) -> void:
+	var before: float = zoom.x
+	zoom = Vector2(z, z)
+	if not is_equal_approx(before, z):
+		zoomed.emit()
