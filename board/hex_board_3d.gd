@@ -94,6 +94,11 @@ func sheet(h: int, paint: int, height: float = 0.0) -> void:
 	_sheets[h] = paint
 	_sheet_heights[h] = height
 
+## How high the sheet of liquid over a hexel lies, and `-INF` with none: the higher of it and
+## the ground is where a line over the hexel lies.
+func sheet_height(h: int) -> float:
+	return _sheet_heights[h] if h >= 0 and h < _sheets.size() and _sheets[h] >= 0 else -INF
+
 ## Builds again the pieces of some hexels, each once, and says how many pieces it built.
 func rebuild(hexels: PackedInt32Array) -> int:
 	var touched: Dictionary = {}
