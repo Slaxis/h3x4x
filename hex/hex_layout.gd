@@ -44,6 +44,14 @@ func pixel_to_hex(p: Vector2) -> Vector2i:
 		r = -1.0 / 3.0 * pt.x + _SQRT3 / 3.0 * pt.y
 	return Hex.round_axial(Vector2(q, r))
 
+## A pixel as a column and a row of the straight grid of `Hex.offset`, with fractions: where
+## it falls on a picture of one cell a hex. For flat-top hexes.
+func pixel_to_cell(p: Vector2) -> Vector2:
+	var pt: Vector2 = (p - origin) / size
+	var q: float = 2.0 / 3.0 * pt.x
+	var r: float = -1.0 / 3.0 * pt.x + _SQRT3 / 3.0 * pt.y
+	return Vector2(q, r + (q - float(roundi(q) & 1)) / 2.0)
+
 # The six pixel corners of the hex, for drawing. `inflate` pushes the
 # corners outward by that many pixels — a small positive value makes
 # neighbouring tiles overlap so a filled board has no hairline seams.

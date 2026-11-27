@@ -94,6 +94,12 @@ static func line(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 		result.append(_round_cube(ca.lerp(cb, t)))
 	return result
 
+## A hex as a column and a row of a straight grid, the odd-q offset of flat-top hexes: a
+## column for each `q`, and the odd columns half a row down. One cell a hex, for a picture
+## of a map.
+static func offset(h: Vector2i) -> Vector2i:
+	return Vector2i(h.x, h.y + (h.x - (h.x & 1)) / 2)
+
 static func round_axial(qr: Vector2) -> Vector2i:
 	# Rounds fractional axial coordinates to the nearest hex.
 	return _round_cube(Vector3(qr.x, -qr.x - qr.y, qr.y))

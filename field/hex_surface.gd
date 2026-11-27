@@ -59,7 +59,7 @@ static func make(coords: Array[Vector2i], of_relief: HexRelief, level_height: fl
 		var coord: Vector2i = coords[h]
 		surface._centres[h] = Vector2(1.5 * coord.x, SQRT3 * (coord.y + coord.x / 2.0))
 		surface._index[coord] = h
-		var cell := Vector2i(coord.x, coord.y + (coord.x - (coord.x & 1)) / 2)
+		var cell: Vector2i = Hex.offset(coord)
 		surface._cells.append(cell)
 		var z: int = of_relief.level(h)
 		if h == 0:
