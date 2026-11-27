@@ -42,7 +42,7 @@ var _stale: bool = false
 
 ## Takes the ground to draw and builds every piece. `paints` is the paint of the top of each
 ## hexel; set the materials first, with `set_paint`, or call `rebuild_all` after.
-func set_ground(of_surface: HexSurface, paints: PackedInt32Array) -> void:
+func set_ground(of_surface: HexSurface, paints: PackedInt32Array, build: bool = true) -> void:
 	for piece: MeshInstance3D in _pieces:
 		piece.queue_free()
 	_pieces.clear()
@@ -75,7 +75,8 @@ func set_ground(of_surface: HexSurface, paints: PackedInt32Array) -> void:
 	_texture = ImageTexture.create_from_image(_data)
 	_stale = false
 	builds = 0
-	rebuild_all()
+	if build:
+		rebuild_all()
 
 ## The material the tops of a paint wear. It reaches the pieces at their next build.
 func set_paint(paint: int, material: Material) -> void:
