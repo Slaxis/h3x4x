@@ -1,0 +1,33 @@
+{
+  "title": "⬡ H3X4X",
+  "preset": "indie",
+  "root": ".",
+  "roadmap": "docs/ROADMAP.md",
+  "checklist": "docs/CHECKLIST.md",
+  "version": "VERSION",
+  "ids": "HT",
+  "hand_proof": [
+    "T1"
+  ],
+  "git": true,
+  "ship": "pr",
+  "provider": "none",
+  "review": 0,
+  "tracker": "none",
+  "origin": "harvested",
+  "branches": {
+    "integration": "dev",
+    "stable": "main",
+    "feature": "feature/"
+  },
+  "limits": {
+    "built": 5,
+    "review": 3
+  },
+  "size": {
+    "ok": 1000,
+    "max": 1500
+  },
+  "uses": {},
+  "ledger": ".claude/flow-ledger.jsonl"
+}
